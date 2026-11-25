@@ -753,6 +753,7 @@ pub(crate) type ReceiveFn = fn(
     Vec<String>,
     u8,
     Option<Encryption>,
+    u32,
 ) -> Result<ReceiveData, Error>;
 
 /// Request, with the given receive API, every assignment kind for no asset and for an asset of
@@ -791,6 +792,7 @@ pub(crate) fn check_receive_schema_assignment_combinations(
                 TRANSPORT_ENDPOINTS.clone(),
                 MIN_CONFIRMATIONS,
                 None,
+                1,
             );
             let context = format!("schema {schema:?}, assignment {assignment:?}");
             let Some(expected) = expected_receive_assignment(schema, assignment) else {

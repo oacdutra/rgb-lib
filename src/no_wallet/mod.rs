@@ -7,7 +7,9 @@
 //! an indexer) require an indexer validation feature (`bitcoind_validation`,
 //! `electrum_validation` or `esplora_validation`), which doesn't enable the `wallet` feature.
 
+pub(crate) mod bech32_tlv;
 pub(crate) mod inspection;
+pub(crate) mod rab;
 #[cfg(feature = "_validation")]
 pub(crate) mod spv;
 pub(crate) mod validation;
@@ -283,9 +285,16 @@ pub struct Invoice {
 }
 
 impl Invoice {
-    /// Parse the provided `invoice_string`.
+    /// Parse the provided `invoice_string`, an RGB invoice or an ADDRb address (`rab1…`).
     /// Throws an error if the provided string is not a valid RGB invoice.
     pub fn new(invoice_string: String) -> Result<Self, Error> {
+        if rab::is_rab(&invoice_string) {
+            let invoice_data = rab::decode(&invoice_string)?;
+            return Ok(Invoice {
+                invoice_string,
+                invoice_data,
+            });
+        }
         let decoded = RgbInvoice::from_str(&invoice_string).map_err(|e| Error::InvalidInvoice {
             details: e.to_string(),
         })?;

@@ -1320,11 +1320,30 @@ pub trait WalletOffline: WalletBackup {
         transport_endpoints: Vec<String>,
         recipient_type: RecipientType,
         encryption: Option<Encryption>,
+        quota: u32,
     ) -> Result<ReceiveDataInternal, Error> {
         let encryption = encryption.unwrap_or(Encryption::Required);
 
         // no need to be online if an out-of-band exchange is requested
         let out_of_band = transport_endpoints.is_empty();
+
+        if quota == 0 {
+            return Err(Error::InvalidInvoice {
+                details: s!("the quota must be at least 1"),
+            });
+        }
+        if quota > 1 {
+            if out_of_band {
+                return Err(Error::InvalidInvoice {
+                    details: s!("a quota above 1 needs transport endpoints"),
+                });
+            }
+            if !matches!(assignment, Assignment::Fungible(_) | Assignment::Any) {
+                return Err(Error::InvalidInvoice {
+                    details: s!("a quota above 1 only supports a fungible amount or any"),
+                });
+            }
+        }
         #[cfg(not(feature = "_online"))]
         if !out_of_band {
             return Err(Error::Offline);
@@ -1358,7 +1377,20 @@ pub trait WalletOffline: WalletBackup {
                             })
                     });
                 }
-                let utxo = self.get_utxo(txn, &[], Some(&unspents), true, None)?;
+                let max_allocations = if quota > 1 {
+                    let max_per_utxo = Ord::min(
+                        self.max_allocations_per_utxo(),
+                        u32::try_from(max_utxo_asset_allocations()).unwrap_or(u32::MAX),
+                    );
+                    Some(
+                        max_per_utxo
+                            .checked_sub(quota)
+                            .ok_or(Error::InsufficientAllocationSlots)?,
+                    )
+                } else {
+                    None
+                };
+                let utxo = self.get_utxo(txn, &[], Some(&unspents), true, max_allocations)?;
                 let unblinded_utxo = utxo.outpoint();
                 debug!(
                     self.logger(),
@@ -1458,7 +1490,23 @@ pub trait WalletOffline: WalletBackup {
         invoice_builder = invoice_builder.set_encryption(encryption.into());
 
         let invoice = invoice_builder.finish();
-        let invoice_string = invoice.to_string();
+        let invoice_string = if quota > 1 {
+            crate::no_wallet::rab::encode(&InvoiceData {
+                recipient_id: recipient_id.clone(),
+                asset_schema: None,
+                asset_id: asset_id.clone(),
+                assignment: assignment.clone(),
+                assignment_name: None,
+                network: BitcoinNetwork::try_from(network)?,
+                expiration_timestamp: Some(expiration_timestamp as u64),
+                transport_endpoints: transport_endpoints.clone(),
+                public_key: Some(hex::encode(recipient_vk.to_bytes())),
+                encryption,
+                unknown_query_params: HashMap::new(),
+            })?
+        } else {
+            invoice.to_string()
+        };
 
         // for a blind receive reserved on proxies, the invoice expiration plus the longest retention
         // grace among them, until which a transfer to the invoice can still be downloaded
@@ -1488,6 +1536,7 @@ pub trait WalletOffline: WalletBackup {
                             &invoice_id,
                             &reservation_expiration,
                             &recipient_pk,
+                            quota,
                         ),
                     )
                 });
@@ -1495,6 +1544,7 @@ pub trait WalletOffline: WalletBackup {
                     &invoice_id,
                     &reservation_expiration,
                     &recipient_pk,
+                    quota,
                     signature,
                 ) {
                     Ok(res) if res.error.is_none() => {
@@ -1539,6 +1589,7 @@ pub trait WalletOffline: WalletBackup {
             recipient_pubkey: recipient_vk.to_bytes().to_vec(),
             encryption,
             retention_deadline,
+            quota,
         })
     }
 
@@ -1558,6 +1609,9 @@ pub trait WalletOffline: WalletBackup {
                 receive_data_internal.operation_secret_key.clone(),
             )),
             retention_deadline: ActiveValue::Set(receive_data_internal.retention_deadline),
+            quota: ActiveValue::Set(
+                (receive_data_internal.quota > 1).then_some(receive_data_internal.quota as i32),
+            ),
             ..Default::default()
         };
         let batch_transfer_idx = txn.set_batch_transfer(batch_transfer)?;
@@ -1983,7 +2037,27 @@ pub trait WalletOffline: WalletBackup {
         self.sync_if_requested(txn, online, skip_sync, KeychainKind::External)?;
         self.sync_if_requested(txn, online, skip_sync, KeychainKind::Internal)?;
         let mut vanilla = self.get_btc_balance_for_keychain(KeychainKind::Internal)?;
-        let colored = self.get_btc_balance_for_keychain(KeychainKind::External)?;
+        let mut colored = self.get_btc_balance_for_keychain(KeychainKind::External)?;
+        // BDK can't see the colored outputs with a tweaked key: their TXOs are in the DB only
+        for tweaked in txn.iter_tweaked_txos()? {
+            let outpoint = Outpoint {
+                txid: tweaked.txid.clone(),
+                vout: tweaked.vout,
+            };
+            let Some(txo) = txn.get_txo(&outpoint)?.filter(|t| t.exists && !t.spent) else {
+                continue;
+            };
+            let sats: u64 = txo.btc_amount.parse().unwrap_or_default();
+            colored.future += sats;
+            colored.spendable += sats;
+            let confirmed = bdk_wallet::bitcoin::Txid::from_str(&tweaked.txid)
+                .ok()
+                .and_then(|txid| self.bdk_wallet().get_tx(txid))
+                .is_some_and(|tx| tx.chain_position.is_confirmed());
+            if confirmed {
+                colored.settled += sats;
+            }
+        }
 
         let reserved: HashSet<BdkOutPoint> = self
             .get_reserved_vanilla_outpoints(txn)?
@@ -2486,7 +2560,7 @@ pub trait WalletOffline: WalletBackup {
     }
 
     fn normalize_recipient_id(&self, recipient_id: &str) -> String {
-        recipient_id.replace(":", "_")
+        recipient_id.replace(":", "_").replace('#', "/")
     }
 
     fn get_receive_consignment_path(&self, recipient_id: &str) -> PathBuf {
@@ -2638,7 +2712,7 @@ pub trait WalletOffline: WalletBackup {
             // no consignment is produced for an inflation, which has no counterparty
             TransferKind::Inflation => None,
             TransferKind::ReceiveBlind | TransferKind::ReceiveWitness => {
-                Some(self.get_receive_consignment_path(&transfer.recipient_id.clone().unwrap()))
+                Some(self.get_receive_consignment_path(&transfer.receive_key()))
             }
             TransferKind::Issuance => {
                 Some(self.get_issue_consignment_path(&asset_transfer.asset_id.clone().unwrap()))
@@ -2678,6 +2752,7 @@ pub trait WalletOffline: WalletBackup {
             expiration_timestamp: batch_transfer.expiration,
             consignment_path,
             psbt_path,
+            quota: batch_transfer.quota.and_then(|q| u32::try_from(q).ok()),
         })
     }
 
@@ -3116,6 +3191,14 @@ pub trait WalletOffline: WalletBackup {
             fs::create_dir_all(&asset_transfer_dir)?;
             let consignment_path = self.get_send_consignment_path_impl(asset_transfer_dir);
             atomic_write_with(&consignment_path, |tmp| Ok(consignment.save_file(tmp)?))?;
+            pay_hook!("C4", {
+                "asset_id": asset_id,
+                "consignment_id": consignment.consignment_id().to_string(),
+                "path": consignment_path.display().to_string(),
+                "bundles": consignment.bundles.len(),
+                "witness_seals": transfer_info.beneficiaries_witness.iter().map(|s| format!("{s:?}")).collect::<Vec<_>>(),
+                "blinded_seals": transfer_info.beneficiaries_blinded.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
+            });
         }
         Ok(())
     }

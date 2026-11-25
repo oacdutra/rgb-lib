@@ -1547,6 +1547,7 @@ impl SinglesigParty {
                 TRANSPORT_ENDPOINTS.clone(),
                 MIN_CONFIRMATIONS,
                 None,
+                1,
             )
             .unwrap()
     }
@@ -1560,6 +1561,7 @@ impl SinglesigParty {
             TRANSPORT_ENDPOINTS.clone(),
             MIN_CONFIRMATIONS,
             None,
+            1,
         )
     }
 
@@ -1578,6 +1580,7 @@ impl SinglesigParty {
                 transport_endpoints,
                 MIN_CONFIRMATIONS,
                 None,
+                1,
             )
             .unwrap()
     }
@@ -1592,6 +1595,7 @@ impl SinglesigParty {
                 TRANSPORT_ENDPOINTS.clone(),
                 MIN_CONFIRMATIONS,
                 None,
+                1,
             )
             .unwrap()
     }

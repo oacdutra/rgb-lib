@@ -23,6 +23,7 @@ fn success() {
             TRANSPORT_ENDPOINTS.clone(),
             MIN_CONFIRMATIONS,
             None,
+            1,
         )
         .unwrap();
     let bak_info_after = party.db_backup_info();
@@ -52,6 +53,7 @@ fn success() {
             TRANSPORT_ENDPOINTS.clone(),
             min_confirmations,
             None,
+            1,
         )
         .unwrap();
     assert_eq!(receive_data.expiration_timestamp, expiration_timestamp);
@@ -97,6 +99,7 @@ fn success() {
         transport_endpoints.clone(),
         MIN_CONFIRMATIONS,
         None,
+        1,
     );
     assert!(result.is_ok());
     let transfer = party.get_test_transfer_recipient(&result.unwrap().recipient_id);
@@ -133,6 +136,7 @@ fn fail() {
             TRANSPORT_ENDPOINTS.clone(),
             MIN_CONFIRMATIONS,
             None,
+            1,
         )
         .unwrap_err();
     #[cfg(feature = "_online")]
@@ -150,6 +154,7 @@ fn fail() {
             vec![],
             MIN_CONFIRMATIONS,
             None,
+            1,
         )
         .unwrap_err();
     assert_matches!(result, Error::InvalidExpiration);
@@ -164,6 +169,7 @@ fn fail() {
             vec![],
             MIN_CONFIRMATIONS,
             None,
+            1,
         )
         .unwrap_err();
     assert_matches!(result, Error::InvalidExpiration);

@@ -144,11 +144,18 @@ impl WalletOnline for Wallet {
             .map(|u| u.outpoint.to_string())
             .collect();
         let bdk_utxos: HashSet<String> = HashSet::from_iter(bdk_utxos);
+        // the outputs with a tweaked key are tracked by the DB only
+        let tweaked: HashSet<String> = txn
+            .iter_tweaked_txos()?
+            .into_iter()
+            .map(|t| format!("{}:{}", t.txid, t.vout))
+            .collect();
         let db_utxos: Vec<String> = txn
             .iter_txos()?
             .into_iter()
             .filter(|t| !t.spent && t.exists)
             .map(|u| u.outpoint().to_string())
+            .filter(|o| !tweaked.contains(o))
             .collect();
         let db_utxos: HashSet<String> = HashSet::from_iter(db_utxos);
         // the TX of an outgoing transfer waiting for the counterparty may have been broadcast by
@@ -273,6 +280,7 @@ impl Wallet {
                 bdk_pending: Arc::new(Mutex::new(ChangeSet::default())),
                 #[cfg(feature = "_online")]
                 online_data: None,
+                close_method: CloseMethod::OpretFirst,
             },
             keys,
             signers,
@@ -331,6 +339,7 @@ impl Wallet {
         self.bdk_wallet()
             .sign_with_signers(psbt, &[colored, vanilla], sign_options)
             .map_err(InternalError::from)?;
+        finalize_tweaked_inputs(psbt);
         Ok(())
     }
 
@@ -345,6 +354,12 @@ impl Wallet {
         self.sign_psbt_impl(&mut psbt, sign_options)?;
         info!(self.logger(), "Sign PSBT completed");
         Ok(psbt.to_string())
+    }
+
+    /// Set how the next transfers commit to their operations: opret (the default) adds an
+    /// OP_RETURN output, tapret tweaks the key of the BTC change output, which then must exist.
+    pub fn set_close_method(&mut self, close_method: CloseMethod) {
+        self.internals.close_method = close_method;
     }
 
     /// Return a new Bitcoin address from the vanilla wallet.
@@ -687,6 +702,9 @@ impl Wallet {
     /// The `min_confirmations` number determines the minimum number of confirmations needed for
     /// the transaction anchoring the transfer for it to be considered final and move (while
     /// refreshing) to the [`TransferStatus::Settled`] status.
+    ///
+    /// The `quota` is the number of transfers the invoice accepts. Above 1 the invoice is an
+    /// ADDRb address (`rab1…`), which needs transport endpoints and a fungible amount or none.
     pub fn blind_receive(
         &mut self,
         online: Option<Online>,
@@ -696,6 +714,7 @@ impl Wallet {
         transport_endpoints: Vec<String>,
         min_confirmations: u8,
         encryption: Option<Encryption>,
+        quota: u32,
     ) -> Result<ReceiveData, Error> {
         info!(
             self.logger(),
@@ -713,6 +732,7 @@ impl Wallet {
             transport_endpoints,
             RecipientType::Blind,
             encryption,
+            quota,
         )?;
         let batch_transfer_idx =
             self.store_receive_transfer(&txn, &receive_data_internal, min_confirmations)?;
@@ -770,6 +790,9 @@ impl Wallet {
     /// The `min_confirmations` number determines the minimum number of confirmations needed for
     /// the transaction anchoring the transfer for it to be considered final and move (while
     /// refreshing) to the [`TransferStatus::Settled`] status.
+    ///
+    /// The `quota` is the number of transfers the invoice accepts. Above 1 the invoice is an
+    /// ADDRb address (`rab1…`), which needs transport endpoints and a fungible amount or none.
     pub fn witness_receive(
         &mut self,
         online: Option<Online>,
@@ -779,6 +802,7 @@ impl Wallet {
         transport_endpoints: Vec<String>,
         min_confirmations: u8,
         encryption: Option<Encryption>,
+        quota: u32,
     ) -> Result<ReceiveData, Error> {
         info!(
             self.logger(),
@@ -796,6 +820,7 @@ impl Wallet {
             transport_endpoints,
             RecipientType::Witness,
             encryption,
+            quota,
         )?;
         let batch_transfer_idx =
             self.store_receive_transfer(&txn, &receive_data_internal, min_confirmations)?;

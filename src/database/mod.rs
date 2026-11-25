@@ -6,7 +6,7 @@ use super::*;
 
 use crate::database::entities::{
     asset, asset_transfer, batch_transfer, coloring, media, prelude::*, transfer,
-    transfer_transport_endpoint, transport_endpoint, txo, wallet_transaction,
+    transfer_transport_endpoint, transport_endpoint, tweaked_txo, txo, wallet_transaction,
 };
 #[cfg(feature = "_online")]
 use crate::database::entities::{pending_witness_script, reserved_txo};
@@ -172,6 +172,19 @@ pub(crate) fn group_colorings_by_asset_transfer(
 }
 
 impl DbTransfer {
+    /// The key naming the files of a receive: the recipient ID, plus `#<proxy transfer ID>` for a
+    /// transfer to an invoice with a quota, as they share the recipient ID.
+    pub(crate) fn receive_key(&self) -> String {
+        let recipient_id = self
+            .recipient_id
+            .clone()
+            .expect("a receive should have a recipient ID");
+        match (self.invoice_idx, &self.proxy_transfer_id) {
+            (Some(_), Some(transfer_id)) => format!("{recipient_id}#{transfer_id}"),
+            _ => recipient_id,
+        }
+    }
+
     pub(crate) fn related_transfers(
         &self,
         asset_transfers: &[DbAssetTransfer],
@@ -235,19 +248,47 @@ fn unpaid_invoices<'a>(
         })
 }
 
-/// The number of unpaid blind invoices on each UTXO (see `unpaid_invoices`).
+/// The recipient ID of a receive key (see [`DbTransfer::receive_key`]).
+pub(crate) fn recipient_id_of_receive_key(key: &str) -> &str {
+    key.split('#').next().unwrap_or(key)
+}
+
+/// The UTXO slots an unpaid blind invoice keeps: one, or with a quota one per transfer still to
+/// receive.
+pub(crate) fn invoice_slots(
+    transfer: &DbTransfer,
+    batch_transfer: &DbBatchTransfer,
+    transfers: &[DbTransfer],
+) -> u32 {
+    match batch_transfer.quota {
+        Some(quota) => {
+            let received = transfers
+                .iter()
+                .filter(|t| t.invoice_idx == Some(transfer.idx))
+                .count();
+            u32::try_from(quota)
+                .unwrap_or(0)
+                .saturating_sub(u32::try_from(received).unwrap_or(u32::MAX))
+        }
+        None => 1,
+    }
+}
+
+/// The number of unpaid blind invoice slots on each UTXO.
 fn unpaid_invoice_utxos<'a>(
     transfers: &'a [DbTransfer],
     asset_transfers: &'a [DbAssetTransfer],
     batch_transfers: &'a [DbBatchTransfer],
     colorings: &[DbColoring],
 ) -> HashMap<&'a Outpoint, u32> {
-    unpaid_invoices(transfers, asset_transfers, batch_transfers, colorings)
-        .map(|(utxo, _, _)| utxo)
-        .fold(HashMap::new(), |mut acc, utxo| {
-            *acc.entry(utxo).or_insert(0) += 1;
+    unpaid_invoices(transfers, asset_transfers, batch_transfers, colorings).fold(
+        HashMap::new(),
+        |mut acc, (utxo, transfer, _)| {
+            let (_, batch_transfer) = transfer.related_transfers(asset_transfers, batch_transfers);
+            *acc.entry(utxo).or_insert(0) += invoice_slots(transfer, &batch_transfer, transfers);
             acc
-        })
+        },
+    )
 }
 
 impl DbTxo {
@@ -1048,6 +1089,24 @@ impl DbTxn {
         Ok(block_on(ReservedTxo::find().all(self.inner()))?)
     }
 
+    /// Save a tweaked TXO, unless already saved (a retried operation prepares the same TX).
+    pub(crate) fn set_tweaked_txo(&self, tweaked_txo: DbTweakedTxoActMod) -> Result<(), Error> {
+        let on_conflict =
+            sea_query::OnConflict::columns([tweaked_txo::Column::Txid, tweaked_txo::Column::Vout])
+                .do_nothing()
+                .to_owned();
+        block_on(
+            TweakedTxo::insert(tweaked_txo)
+                .on_conflict(on_conflict)
+                .exec_without_returning(self.inner()),
+        )?;
+        Ok(())
+    }
+
+    pub(crate) fn iter_tweaked_txos(&self) -> Result<Vec<DbTweakedTxo>, Error> {
+        Ok(block_on(TweakedTxo::find().all(self.inner()))?)
+    }
+
     pub(crate) fn iter_token_medias(&self) -> Result<Vec<DbTokenMedia>, Error> {
         Ok(block_on(TokenMedia::find().all(self.inner()))?)
     }
@@ -1436,3 +1495,79 @@ impl DbTxn {
 }
 
 pub(crate) mod enums;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn transfer(idx: i32, invoice_idx: Option<i32>, proxy_transfer_id: Option<&str>) -> DbTransfer {
+        DbTransfer {
+            idx,
+            asset_transfer_idx: idx,
+            requested_assignment: None,
+            recipient_type: None,
+            recipient_id: Some(s!("bcrt:utxob:abc")),
+            ack: None,
+            invoice_string: None,
+            recipient_pubkey: None,
+            consignment_hash: None,
+            recipient_encryption: Encryption::Required,
+            ack_signature: None,
+            proxy_transfer_id: proxy_transfer_id.map(String::from),
+            invoice_expiration: None,
+            invoice_idx,
+        }
+    }
+
+    fn batch_transfer(quota: Option<i32>) -> DbBatchTransfer {
+        DbBatchTransfer {
+            idx: 1,
+            txid: None,
+            status: TransferStatus::WaitingCounterparty,
+            created_at: 0,
+            updated_at: 0,
+            expiration: None,
+            min_confirmations: 1,
+            incoming: true,
+            operation_secret_key: None,
+            broadcast_deadline: None,
+            retention_deadline: None,
+            quota,
+        }
+    }
+
+    #[test]
+    fn test_receive_key() {
+        assert_eq!(transfer(1, None, None).receive_key(), "bcrt:utxob:abc");
+        assert_eq!(
+            transfer(1, None, Some("ff")).receive_key(),
+            "bcrt:utxob:abc"
+        );
+        let key = transfer(2, Some(1), Some("ff")).receive_key();
+        assert_eq!(key, "bcrt:utxob:abc#ff");
+        assert_eq!(recipient_id_of_receive_key(&key), "bcrt:utxob:abc");
+        assert_eq!(
+            recipient_id_of_receive_key("bcrt:utxob:abc"),
+            "bcrt:utxob:abc"
+        );
+    }
+
+    #[test]
+    fn test_invoice_slots() {
+        let invoice = transfer(1, None, None);
+        let received = vec![
+            invoice.clone(),
+            transfer(2, Some(1), Some("aa")),
+            transfer(3, Some(9), Some("bb")),
+        ];
+        assert_eq!(invoice_slots(&invoice, &batch_transfer(None), &received), 1);
+        assert_eq!(
+            invoice_slots(&invoice, &batch_transfer(Some(3)), &received),
+            2
+        );
+        assert_eq!(
+            invoice_slots(&invoice, &batch_transfer(Some(1)), &received),
+            0
+        );
+    }
+}

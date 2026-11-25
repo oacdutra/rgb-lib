@@ -9,9 +9,6 @@
 
 use super::*;
 
-/// Number of transfers an invoice is reserved for: invoices are single-use.
-pub(crate) const INVOICE_QUOTA: u32 = 1;
-
 pub struct ProxyClient {
     client: RestClient,
     base_url: String,
@@ -204,8 +201,9 @@ pub(crate) fn prepare_invoice_auth_message(
     invoice_id: &str,
     expires_at: &str,
     recipient_pk: &str,
+    quota: u32,
 ) -> String {
-    format!("{invoice_id}{expires_at}{recipient_pk}{INVOICE_QUOTA}")
+    format!("{invoice_id}{expires_at}{recipient_pk}{quota}")
 }
 
 /// Message authenticating an `ack.prepare` call on a proxy with proxy-level authentication
@@ -268,6 +266,8 @@ struct PrepareInvoiceParams {
     invoice_id: String,
     expires_at: String,
     recipient_pk: String,
+    /// number of transfers the invoice is reserved for
+    quota: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     signature: Option<String>,
 }
@@ -475,6 +475,7 @@ impl ProxyClient {
         invoice_id: &str,
         expiration: &str,
         recipient_pk: &str,
+        quota: u32,
         signature: Option<String>,
     ) -> Result<JsonRpcResponse<bool>, Error> {
         self.call(
@@ -483,6 +484,7 @@ impl ProxyClient {
                 invoice_id: invoice_id.to_string(),
                 expires_at: expiration.to_string(),
                 recipient_pk: recipient_pk.to_string(),
+                quota: quota.to_string(),
                 signature,
             }),
         )
@@ -792,7 +794,7 @@ mod tests {
 
     #[test]
     fn prepare_invoice_error() {
-        assert_proxy_errors(|c| c.prepare_invoice("123", "999", "pk", None));
+        assert_proxy_errors(|c| c.prepare_invoice("123", "999", "pk", 1, None));
     }
 
     #[test]

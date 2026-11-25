@@ -179,6 +179,7 @@ fn success() {
             TRANSPORT_ENDPOINTS.clone(),
             MIN_CONFIRMATIONS,
             None,
+            1,
         )
         .unwrap();
     assert!(party.fail_transfers_single(receive_data_1.batch_transfer_idx));
@@ -296,6 +297,7 @@ fn fail() {
             TRANSPORT_ENDPOINTS.clone(),
             MIN_CONFIRMATIONS,
             None,
+            1,
         )
         .unwrap();
     party.fail_transfers_all();

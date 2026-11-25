@@ -16,6 +16,8 @@ mod m20261020_142840_asset_transfer_transition;
 mod m20261020_143313_asset_links;
 mod m20261117_104500_asset_reject_list;
 mod m20261117_160000_asset_bridge_location;
+mod m20261125_120000_add_tweaked_txo;
+mod m20261125_150000_add_invoice_quota;
 
 pub struct Migrator;
 
@@ -39,6 +41,8 @@ impl MigratorTrait for Migrator {
             Box::new(m20261020_143313_asset_links::Migration),
             Box::new(m20261117_104500_asset_reject_list::Migration),
             Box::new(m20261117_160000_asset_bridge_location::Migration),
+            Box::new(m20261125_120000_add_tweaked_txo::Migration),
+            Box::new(m20261125_150000_add_invoice_quota::Migration),
         ]
     }
 }

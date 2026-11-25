@@ -23,6 +23,7 @@ fn success() {
             TRANSPORT_ENDPOINTS.clone(),
             MIN_CONFIRMATIONS,
             None,
+            1,
         )
         .unwrap();
     let bak_info_after = party.db_backup_info();
@@ -52,6 +53,7 @@ fn success() {
             TRANSPORT_ENDPOINTS.clone(),
             min_confirmations,
             None,
+            1,
         )
         .unwrap();
     assert_eq!(receive_data.expiration_timestamp, expiration_timestamp);
@@ -75,6 +77,7 @@ fn success() {
             TRANSPORT_ENDPOINTS.clone(),
             MIN_CONFIRMATIONS,
             None,
+            1,
         )
         .unwrap();
     let invoice = Invoice::new(receive_data.invoice).unwrap();
@@ -94,6 +97,7 @@ fn success() {
             TRANSPORT_ENDPOINTS.clone(),
             MIN_CONFIRMATIONS,
             None,
+            1,
         )
         .unwrap();
     let invoice = Invoice::new(receive_data.invoice).unwrap();
@@ -115,6 +119,7 @@ fn success() {
             TRANSPORT_ENDPOINTS.clone(),
             MIN_CONFIRMATIONS,
             None,
+            1,
         )
         .unwrap();
 
@@ -146,6 +151,7 @@ fn success() {
             TRANSPORT_ENDPOINTS.clone(),
             MIN_CONFIRMATIONS,
             None,
+            1,
         )
         .unwrap();
     let invoice = Invoice::new(receive_data.invoice).unwrap();
@@ -172,6 +178,7 @@ fn success() {
             TRANSPORT_ENDPOINTS.clone(),
             MIN_CONFIRMATIONS,
             None,
+            1,
         )
         .unwrap();
     let invoice = Invoice::new(receive_data.invoice).unwrap();
@@ -198,6 +205,7 @@ fn success() {
             TRANSPORT_ENDPOINTS.clone(),
             MIN_CONFIRMATIONS,
             None,
+            1,
         )
         .unwrap();
     let invoice = Invoice::new(receive_data.invoice).unwrap();
@@ -221,6 +229,7 @@ fn success() {
             TRANSPORT_ENDPOINTS.clone(),
             MIN_CONFIRMATIONS,
             None,
+            1,
         )
         .unwrap();
     let invoice = Invoice::new(receive_data.invoice).unwrap();
@@ -244,6 +253,7 @@ fn success() {
             TRANSPORT_ENDPOINTS.clone(),
             MIN_CONFIRMATIONS,
             None,
+            1,
         )
         .unwrap();
     let invoice = Invoice::new(receive_data.invoice).unwrap();
@@ -267,6 +277,7 @@ fn success() {
             TRANSPORT_ENDPOINTS.clone(),
             MIN_CONFIRMATIONS,
             None,
+            1,
         )
         .unwrap();
     let invoice = Invoice::new(receive_data.invoice).unwrap();
@@ -296,6 +307,7 @@ fn success() {
             TRANSPORT_ENDPOINTS.clone(),
             MIN_CONFIRMATIONS,
             None,
+            1,
         )
         .unwrap();
     let invoice = Invoice::new(receive_data.invoice).unwrap();
@@ -324,6 +336,7 @@ fn success() {
             TRANSPORT_ENDPOINTS.clone(),
             MIN_CONFIRMATIONS,
             None,
+            1,
         )
         .unwrap();
     let invoice = Invoice::new(receive_data.invoice).unwrap();
@@ -342,6 +355,7 @@ fn success() {
         TRANSPORT_ENDPOINTS.clone(),
         MIN_CONFIRMATIONS,
         None,
+        1,
     );
     assert_matches!(result, Err(Error::InvalidAssignment));
 
@@ -363,6 +377,7 @@ fn success() {
         transport_endpoints.clone(),
         MIN_CONFIRMATIONS,
         None,
+        1,
     );
     assert!(result.is_ok());
     let transfer = party.get_test_transfer_recipient(&result.unwrap().recipient_id);
@@ -499,6 +514,7 @@ fn fail() {
             transport_endpoints,
             MIN_CONFIRMATIONS,
             None,
+            1,
         )
     }
 
@@ -529,6 +545,7 @@ fn fail() {
             TRANSPORT_ENDPOINTS.clone(),
             MIN_CONFIRMATIONS,
             None,
+            1,
         )
         .unwrap_err();
     assert!(matches!(result, Error::InvalidExpiration));
@@ -544,6 +561,7 @@ fn fail() {
             TRANSPORT_ENDPOINTS.clone(),
             MIN_CONFIRMATIONS,
             None,
+            1,
         )
         .unwrap_err();
     assert!(matches!(result, Error::InvalidExpiration));
@@ -559,6 +577,7 @@ fn fail() {
             TRANSPORT_ENDPOINTS.clone(),
             MIN_CONFIRMATIONS,
             None,
+            1,
         )
         .unwrap_err();
     assert!(matches!(result, Error::ExpirationInvalid));
@@ -572,6 +591,7 @@ fn fail() {
         TRANSPORT_ENDPOINTS.clone(),
         MIN_CONFIRMATIONS,
         None,
+        1,
     );
     assert!(matches!(result, Err(Error::AssetNotFound { asset_id: _ })));
 
@@ -681,6 +701,7 @@ fn wrong_asset_fail() {
             TRANSPORT_ENDPOINTS.clone(),
             MIN_CONFIRMATIONS,
             None,
+            1,
         )
         .unwrap();
 
@@ -772,6 +793,7 @@ fn proxy_auth() {
         transport_endpoints.clone(),
         MIN_CONFIRMATIONS,
         None,
+        1,
     );
     assert!(matches!(result, Err(Error::Proxy { details }) if details == "Missing: signature"));
 
@@ -790,6 +812,7 @@ fn proxy_auth() {
         transport_endpoints.clone(),
         MIN_CONFIRMATIONS,
         None,
+        1,
     );
     assert!(matches!(result, Err(Error::InvalidProxyAuthSignature)));
 
@@ -1196,6 +1219,7 @@ fn proxy_draining() {
         vec![draining_endpoint.clone()],
         MIN_CONFIRMATIONS,
         None,
+        1,
     );
     assert_matches!(result, Err(Error::ProxyDraining));
 

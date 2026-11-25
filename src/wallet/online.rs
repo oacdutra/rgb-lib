@@ -959,7 +959,9 @@ pub trait WalletOnline: WalletOffline {
                     vout,
                 });
             }
-            if let Some(recipient_id) = transfer.recipient_id
+            let shared_script = transfer.invoice_idx.is_some() || batch_transfer.quota.is_some();
+            if !shared_script
+                && let Some(recipient_id) = transfer.recipient_id
                 && let Some(script) = script_buf_from_recipient_id(recipient_id)?
             {
                 scripts.insert(script);
@@ -1769,6 +1771,7 @@ pub trait WalletOnline: WalletOffline {
             self.logger(),
             "Refusing invalid consignment for {recipient_id}"
         );
+        pay_hook!("P4", { "recipient_id": recipient_id, "ack": false });
 
         // only the proxy exchange has an operation to NACK; out-of-band just fails locally, and a
         // mint has its own ACK/NACK logic (see ack_consignment)
@@ -1797,9 +1800,10 @@ pub trait WalletOnline: WalletOffline {
 
         // a refused receive has no TXO registered, but a sync may have detected one paying its
         // script if the counterparty has already broadcast
-        let scripts = script_buf_from_recipient_id(recipient_id.to_string())?
-            .into_iter()
-            .collect();
+        let scripts =
+            script_buf_from_recipient_id(recipient_id_of_receive_key(recipient_id).to_string())?
+                .into_iter()
+                .collect();
         self.unflag_pending_witness_txos(txn, &HashSet::new(), &scripts)?;
         self.delete_valid_consignment(recipient_id)?;
         updated_batch_transfer.status = ActiveValue::Set(TransferStatus::Failed);
@@ -2084,11 +2088,23 @@ pub trait WalletOnline: WalletOffline {
             .iter()
             .filter(|(t, aid)| t.requests_mint_right(aid.as_deref(), asset_id))
             .count();
+        let (transfers, asset_transfers, batch_transfers) = (
+            txn.iter_transfers()?,
+            txn.iter_asset_transfers()?,
+            txn.iter_batch_transfers()?,
+        );
+        let invoice_slots: usize = invoices
+            .iter()
+            .map(|(t, _)| {
+                let (_, bt) = t.related_transfers(&asset_transfers, &batch_transfers);
+                invoice_slots(t, &bt, &transfers) as usize
+            })
+            .sum();
         Ok(TakenSlots {
             asset: txn.count_txo_incoming_colorings(txo.idx, Some(asset_id), asset_transfer_idx)?,
             asset_amount: txn.txo_incoming_amount(txo.idx, asset_id, asset_transfer_idx)?,
             all: txn.count_txo_incoming_colorings(txo.idx, None, asset_transfer_idx)?,
-            invoices: invoices.len(),
+            invoices: invoice_slots,
             mint_rights: txn.count_txo_incoming_mint_rights(
                 txo.idx,
                 asset_id,
@@ -2325,10 +2341,7 @@ pub trait WalletOnline: WalletOffline {
     ) -> Result<Option<DbBatchTransfer>, Error> {
         debug!(self.logger(), "ACKing consignment...");
 
-        let recipient_id = transfer
-            .recipient_id
-            .clone()
-            .expect("transfer should have a recipient ID");
+        let recipient_id = transfer.receive_key();
 
         // the sender proxy retention grace is how long after the operation expiration a released
         // signed TX can still be retrieved: a non-donation, non-mint transfer whose sender proxy
@@ -2482,6 +2495,12 @@ pub trait WalletOnline: WalletOffline {
             }
         }
 
+        pay_hook!("P4", {
+            "batch_transfer_idx": batch_transfer.idx,
+            "recipient_id": recipient_id,
+            "ack": true,
+            "status": format!("{:?}", updated_batch_transfer.status),
+        });
         Ok(Some(txn.update_batch_transfer(updated_batch_transfer)?))
     }
 
@@ -2510,6 +2529,7 @@ pub trait WalletOnline: WalletOffline {
             .clone()
             .expect("transfer should have a recipient ID");
         debug!(self.logger(), "Recipient ID: {recipient_id}");
+        let receive_key = transfer.receive_key();
 
         if transfer.uses_out_of_band_exchange() {
             debug!(self.logger(), "Skipping consignment exchange out-of-band");
@@ -2530,8 +2550,8 @@ pub trait WalletOnline: WalletOffline {
         // failed for a transient reason (e.g. network error), reuse them instead of hitting the
         // proxy again; the endpoint we used is recorded in the metadata, since a failed refresh
         // rolls back the `used` flag on the transfer transport endpoint
-        let consignment_path = self.get_receive_consignment_path(&recipient_id);
-        let consignment_meta_path = self.get_receive_consignment_meta_path(&recipient_id);
+        let consignment_path = self.get_receive_consignment_path(&receive_key);
+        let consignment_meta_path = self.get_receive_consignment_meta_path(&receive_key);
         let data = if consignment_path.exists()
             && consignment_meta_path.exists()
             && let Ok(meta_str) = fs::read_to_string(&consignment_meta_path)
@@ -2594,6 +2614,7 @@ pub trait WalletOnline: WalletOffline {
                     &transport_endpoint.endpoint,
                     &invoice_id,
                     &recipient_seed,
+                    transfer.proxy_transfer_id.as_deref(),
                 )?
                 else {
                     info!(
@@ -2646,7 +2667,7 @@ pub trait WalletOnline: WalletOffline {
                     return self.refuse_consignment(
                         txn,
                         &ReceiveMode::Proxy(data),
-                        &recipient_id,
+                        &receive_key,
                         &recipient_seed,
                         &mut updated_batch_transfer,
                         false,
@@ -2675,6 +2696,14 @@ pub trait WalletOnline: WalletOffline {
             data
         };
 
+        pay_hook!("P1", {
+            "batch_transfer_idx": batch_transfer.idx,
+            "recipient_id": recipient_id,
+            "transfer_id": data.transfer_id,
+            "consignment_hash": data.consignment_hash,
+            "sender_proxy": data.sender_proxy,
+            "path": consignment_path.display().to_string(),
+        });
         let proxy_url = data.proxy_url.clone();
         let transfer_id = data.transfer_id.clone();
         let mode = ReceiveMode::Proxy(data);
@@ -2683,7 +2712,7 @@ pub trait WalletOnline: WalletOffline {
             batch_transfer,
             &asset_transfer,
             &transfer,
-            recipient_id,
+            receive_key,
             &consignment_path,
             mode,
             &mut updated_batch_transfer,
@@ -2696,17 +2725,147 @@ pub trait WalletOnline: WalletOffline {
         Ok(res)
     }
 
+    /// Create a receive for each new transfer to an invoice with a quota, up to it, pinned to its
+    /// proxy transfer ID. Returns whether one was created.
+    fn spawn_invoice_transfers(&self, txn: &DbTxn, db_data: &DbData) -> Result<bool, Error> {
+        let mut spawned = false;
+        let invoices = db_data.batch_transfers.iter().filter(|bt| {
+            bt.incoming && bt.quota.is_some() && bt.status == TransferStatus::WaitingCounterparty
+        });
+        for invoice in invoices {
+            let quota = invoice.quota.map_or(0, |q| usize::try_from(q).unwrap_or(0));
+            let (asset_transfer, transfer) =
+                invoice.get_incoming_transfer(&db_data.asset_transfers, &db_data.transfers)?;
+            let mut received: HashSet<String> = db_data
+                .transfers
+                .iter()
+                .filter(|t| t.invoice_idx == Some(transfer.idx))
+                .filter_map(|t| t.proxy_transfer_id.clone())
+                .collect();
+            if received.len() >= quota {
+                continue;
+            }
+            let recipient_id = transfer
+                .recipient_id
+                .clone()
+                .expect("transfer should have a recipient ID");
+            let recipient_pk = hex::encode(transfer.recipient_pubkey.clone().unwrap_or_default());
+            let invoice_id = invoice_id(&recipient_id, &recipient_pk);
+            let recipient_seed = invoice.operation_secret_key.clone().unwrap_or_default();
+            for (tte, te) in txn.get_transfer_transport_endpoints_data(transfer.idx)? {
+                if tte.kind != TransportEndpointKind::RecipientProxy {
+                    continue;
+                }
+                let transfers =
+                    match list_invoice_transfers(&te.endpoint, &invoice_id, &recipient_seed) {
+                        Ok(JsonRpcResponse {
+                            result: Some(transfers),
+                            error: None,
+                            ..
+                        }) => transfers,
+                        other => {
+                            debug!(self.logger(), "Transfer list error: {other:?}");
+                            continue;
+                        }
+                    };
+                // it names a directory
+                let mut pending: Vec<String> = transfers
+                    .into_iter()
+                    .filter(|(_, state)| *state == ProxyTransferState::Pending)
+                    .map(|(tid, _)| tid)
+                    .filter(|tid| tid.len() == 64 && tid.chars().all(|c| c.is_ascii_hexdigit()))
+                    .collect();
+                pending.sort();
+                for transfer_id in pending {
+                    if received.len() >= quota {
+                        break;
+                    }
+                    if !received.insert(transfer_id.clone()) {
+                        continue;
+                    }
+                    self.store_invoice_transfer(
+                        txn,
+                        invoice,
+                        &asset_transfer,
+                        &transfer,
+                        &te.endpoint,
+                        &transfer_id,
+                    )?;
+                    spawned = true;
+                }
+            }
+        }
+        Ok(spawned)
+    }
+
+    fn store_invoice_transfer(
+        &self,
+        txn: &DbTxn,
+        invoice: &DbBatchTransfer,
+        asset_transfer: &DbAssetTransfer,
+        transfer: &DbTransfer,
+        endpoint: &str,
+        transfer_id: &str,
+    ) -> Result<(), Error> {
+        let batch_transfer_idx = txn.set_batch_transfer(DbBatchTransferActMod {
+            status: ActiveValue::Set(TransferStatus::WaitingCounterparty),
+            expiration: ActiveValue::Set(invoice.expiration),
+            created_at: ActiveValue::Set(now().unix_timestamp()),
+            min_confirmations: ActiveValue::Set(invoice.min_confirmations),
+            incoming: ActiveValue::Set(true),
+            operation_secret_key: ActiveValue::Set(invoice.operation_secret_key.clone()),
+            retention_deadline: ActiveValue::Set(invoice.retention_deadline),
+            ..Default::default()
+        })?;
+        let asset_transfer_idx = txn.set_asset_transfer(DbAssetTransferActMod {
+            user_driven: ActiveValue::Set(true),
+            batch_transfer_idx: ActiveValue::Set(batch_transfer_idx),
+            asset_id: ActiveValue::Set(asset_transfer.asset_id.clone()),
+            ..Default::default()
+        })?;
+        let transfer_idx = txn.set_transfer(DbTransferActMod {
+            asset_transfer_idx: ActiveValue::Set(asset_transfer_idx),
+            requested_assignment: ActiveValue::Set(transfer.requested_assignment.clone()),
+            recipient_id: ActiveValue::Set(transfer.recipient_id.clone()),
+            recipient_type: ActiveValue::Set(transfer.recipient_type.clone()),
+            invoice_string: ActiveValue::Set(transfer.invoice_string.clone()),
+            recipient_pubkey: ActiveValue::Set(transfer.recipient_pubkey.clone()),
+            recipient_encryption: ActiveValue::Set(transfer.recipient_encryption),
+            invoice_expiration: ActiveValue::Set(transfer.invoice_expiration),
+            proxy_transfer_id: ActiveValue::Set(Some(transfer_id.to_string())),
+            invoice_idx: ActiveValue::Set(Some(transfer.idx)),
+            ..Default::default()
+        })?;
+        self.save_transfer_transport_endpoint(
+            txn,
+            transfer_idx,
+            &LocalTransportEndpoint {
+                endpoint: endpoint.to_string(),
+                transport_type: TransportType::JsonRpc,
+                used: false,
+                usable: true,
+            },
+        )?;
+        pay_hook!("P0", {
+            "batch_transfer_idx": batch_transfer_idx,
+            "invoice_batch_transfer_idx": invoice.idx,
+            "transfer_id": transfer_id,
+        });
+        Ok(())
+    }
+
     /// Find the transfer to an invoice on a recipient proxy and download its consignment.
     ///
     /// The proxy is asked for the pending transfers of the invoice, the first one whose transfer
-    /// ID matches the one derived from the invoice ID and the sender pubkey is returned. Invoices
-    /// are single-use, so at most one transfer is expected. Proxy errors (e.g. an unreachable
-    /// proxy or an invoice it doesn't know) make it skip the proxy.
+    /// ID matches the one derived from the invoice ID and the sender pubkey is returned, limited to
+    /// `transfer_id` when given. Proxy errors (e.g. an unreachable proxy or an invoice it doesn't
+    /// know) make it skip the proxy.
     fn find_invoice_transfer(
         &self,
         proxy_url: &str,
         invoice_id: &str,
         recipient_seed: &[u8],
+        transfer_id: Option<&str>,
     ) -> Result<Option<(String, GetConsignmentResponse)>, Error> {
         let transfers = match list_invoice_transfers(proxy_url, invoice_id, recipient_seed) {
             Ok(res) => match (res.result, res.error) {
@@ -2725,6 +2884,7 @@ pub trait WalletOnline: WalletOffline {
             .into_iter()
             .filter(|(_, state)| *state == ProxyTransferState::Pending)
             .map(|(tid, _)| tid)
+            .filter(|tid| transfer_id.is_none_or(|id| id == tid))
             .collect();
         pending.sort();
         for transfer_id in pending {
@@ -2889,6 +3049,11 @@ pub trait WalletOnline: WalletOffline {
             "Consignment validity: {:?}",
             validation_status.validity()
         );
+        pay_hook!("P2", {
+            "contract_id": valid_consignment.contract_id().to_string(),
+            "validity": format!("{:?}", validation_status.validity()),
+            "warnings": validation_status.warnings.iter().map(|w| w.to_string()).collect::<Vec<_>>(),
+        });
 
         if with_reject_list && asset_schema.supports_reject_list() {
             check_reject_list(
@@ -3178,6 +3343,17 @@ pub trait WalletOnline: WalletOffline {
         let vout = payment_seal.vout();
         let witness_id = paying_bundle.witness_id();
         let txid = witness_id.to_string();
+        pay_hook!("P3", {
+            "batch_transfer_idx": batch_transfer.idx,
+            "recipient_id": recipient_id,
+            "asset_id": asset_id,
+            "txid": txid,
+            "vout": vout,
+            "receiving": receiving.iter().map(|(o, a)| serde_json::json!({
+                "opout": o.to_string(),
+                "assignment": format!("{a:?}"),
+            })).collect::<Vec<_>>(),
+        });
 
         // an invoice is paid by a single allocation: a sender never needs more, as amounts can
         // always be merged, while each extra allocation weighs on the receiving UTXO (spending it
@@ -3814,10 +3990,7 @@ pub trait WalletOnline: WalletOffline {
 
         let (_, transfer) =
             batch_transfer.get_incoming_transfer(&db_data.asset_transfers, &db_data.transfers)?;
-        let recipient_id = transfer
-            .recipient_id
-            .clone()
-            .expect("transfer should have a recipient ID");
+        let recipient_id = transfer.receive_key();
         let txid = batch_transfer
             .txid
             .as_deref()
@@ -4098,6 +4271,15 @@ pub trait WalletOnline: WalletOffline {
         batch_transfer: &DbBatchTransfer,
         transfers: &[DbTransfer],
     ) -> Result<Option<DbBatchTransfer>, Error> {
+        pay_hook!("C6", {
+            "batch_transfer_idx": batch_transfer.idx,
+            "txid": batch_transfer.txid,
+            "acks": transfers.iter().map(|t| serde_json::json!({
+                "transfer_id": t.proxy_transfer_id,
+                "recipient_id": t.recipient_id,
+                "ack": t.ack,
+            })).collect::<Vec<_>>(),
+        });
         if transfers.iter().any(|t| t.ack == Some(false)) {
             return Ok(Some(
                 self.fail_batch_transfer(txn, batch_transfer)
@@ -4156,7 +4338,14 @@ pub trait WalletOnline: WalletOffline {
             Some(false) => return Ok(Some(self.fail_batch_transfer(txn, batch_transfer)?)),
             None => return Ok(None),
         }
-        Ok(Some(self.broadcast_batch(txn, batch_transfer)?))
+        let updated = self.broadcast_batch(txn, batch_transfer)?;
+        pay_hook!("C6", {
+            "batch_transfer_idx": batch_transfer.idx,
+            "txid": batch_transfer.txid,
+            "broadcast": true,
+            "status": format!("{:?}", updated.status),
+        });
+        Ok(Some(updated))
     }
 
     /// Whether the invoice expiration of any recipient has passed, accounting for the clock skew
@@ -4392,6 +4581,13 @@ pub trait WalletOnline: WalletOffline {
         );
         let confirmations = self.indexer().get_tx_confirmations(&txid)?;
         debug!(self.logger(), "Confirmations: {:?}", confirmations);
+        pay_hook!("P5", {
+            "batch_transfer_idx": batch_transfer.idx,
+            "incoming": incoming,
+            "txid": txid,
+            "confirmations": confirmations,
+            "min_confirmations": batch_transfer.min_confirmations,
+        });
 
         // an incoming transfer with a broadcast deadline (released via the sender proxy) whose TX
         // is not confirmed is failed once past the deadline plus the confirmation margin, while
@@ -4414,8 +4610,8 @@ pub trait WalletOnline: WalletOffline {
             {
                 let (_, transfer) = batch_transfer
                     .get_incoming_transfer(&db_data.asset_transfers, &db_data.transfers)?;
-                if let Some(recipient_id) = &transfer.recipient_id {
-                    self.rebroadcast_received_tx(recipient_id);
+                if transfer.recipient_id.is_some() {
+                    self.rebroadcast_received_tx(&transfer.receive_key());
                 }
             }
         }
@@ -4440,10 +4636,7 @@ pub trait WalletOnline: WalletOffline {
         if incoming {
             let (asset_transfer, transfer) = batch_transfer
                 .get_incoming_transfer(&db_data.asset_transfers, &db_data.transfers)?;
-            let recipient_id = transfer
-                .clone()
-                .recipient_id
-                .expect("transfer should have a recipient ID");
+            let recipient_id = transfer.receive_key();
             debug!(self.logger(), "Recipient ID: {recipient_id}");
 
             if let Some(RecipientTypeFull::Witness { vout }) = transfer.recipient_type {
@@ -4473,6 +4666,13 @@ pub trait WalletOnline: WalletOffline {
             let mut stock = self.rgb_stock(txn)?;
             stock.accept_transfer(valid_consignment.clone(), &self.blockchain_resolver())?;
             self.delete_valid_consignment(&recipient_id)?;
+            pay_hook!("P6", {
+                "batch_transfer_idx": batch_transfer.idx,
+                "recipient_id": recipient_id,
+                "txid": txid,
+                "contract_id": valid_consignment.contract_id().to_string(),
+                "accepted": true,
+            });
             let asset_schema: AssetSchema = valid_consignment.schema_id().try_into()?;
             match asset_schema {
                 AssetSchema::Ifa => {
@@ -4523,6 +4723,9 @@ pub trait WalletOnline: WalletOffline {
                 "Transfer from the previous proxy protocol cannot be completed, failing it"
             );
             return Ok(Some(self.fail_batch_transfer(txn, transfer)?));
+        }
+        if incoming && transfer.quota.is_some() {
+            return Ok(None);
         }
         if incoming {
             self.wait_consignment(txn, transfer, db_data)
@@ -4618,10 +4821,7 @@ pub trait WalletOnline: WalletOffline {
         // for until its TX is broadcast (detected by wait_confirmations, tried before this on
         // every refresh), or failed once the TX can never confirm
         if self.is_mint(batch_transfer, db_data)? {
-            let recipient_id = transfer
-                .recipient_id
-                .as_deref()
-                .expect("transfer should have a recipient ID");
+            let recipient_id = &transfer.receive_key();
             if self.received_mint_tx_inputs_spent_elsewhere(batch_transfer, recipient_id)? {
                 info!(
                     self.logger(),
@@ -4726,10 +4926,7 @@ pub trait WalletOnline: WalletOffline {
 
         match (res.signed_tx, res.signed_tx_hash, res.sender_pk) {
             (Some(signed_tx), Some(signed_tx_hash), Some(sender_pubkey)) => {
-                let recipient_id = transfer
-                    .recipient_id
-                    .clone()
-                    .expect("transfer should have a recipient ID");
+                let recipient_id = transfer.receive_key();
                 self.broadcast_received_tx(
                     &recipient_id,
                     &signed_tx,
@@ -4776,6 +4973,10 @@ pub trait WalletOnline: WalletOffline {
                 .retain(|t| batch_transfers_ids.contains(&t.idx));
         };
         db_data.batch_transfers.retain(|t| t.waiting());
+
+        if txn.with_savepoint(|txn| self.spawn_invoice_transfers(txn, &db_data))? {
+            return self.refresh_impl(txn, asset_id, filter, skip_sync);
+        }
 
         let mut refresh_result = HashMap::new();
         for transfer in &db_data.batch_transfers {
@@ -5010,21 +5211,48 @@ pub trait WalletOnline: WalletOffline {
         )
     }
 
+    /// The BDK PSBT of an RGB operation: the commitment host at vout 0 (an OP_RETURN placeholder,
+    /// or the BTC change with tapret), the witness recipients from vout 1, then the change.
+    /// Inputs with a tweaked key (see `tweaked`) are added as foreign UTXOs, as BDK doesn't know
+    /// their script.
     fn prepare_psbt(
         &mut self,
         input_outpoints: HashSet<BdkOutPoint>,
         witness_recipients: &Vec<(ScriptBuf, u64)>,
         fee_rate: FeeRate,
+        tweaked: &[DbTweakedTxo],
     ) -> Result<(Psbt, Option<BtcChange>), Error> {
+        let tapret = self.internals().close_method == CloseMethod::TapretFirst;
+        let mut local = vec![];
+        let mut foreign = vec![];
+        for outpoint in input_outpoints {
+            match tweaked
+                .iter()
+                .find(|t| t.txid == outpoint.txid.to_string() && t.vout == outpoint.vout)
+            {
+                Some(t) => foreign.push((outpoint, self.tweaked_psbt_input(t)?)),
+                None => local.push(outpoint),
+            }
+        }
         let change_addr = self.get_new_address()?.script_pubkey();
         let mut builder = self.bdk_wallet_mut().build_tx();
+        if !tapret {
+            builder.add_data(&[0; 32]);
+        }
         builder
-            .add_data(&[0; 32])
-            .add_utxos(&input_outpoints.into_iter().collect::<Vec<_>>())
+            .add_utxos(&local)
             .map_err(InternalError::from)?
             .manually_selected_only()
             .fee_rate(fee_rate)
             .ordering(bdk_wallet::tx_builder::TxOrdering::Untouched);
+        for (outpoint, input) in foreign {
+            // key spend: one 64-byte signature
+            builder
+                .add_foreign_utxo(outpoint, input, bdk_wallet::bitcoin::Weight::from_wu(66))
+                .map_err(|e| Error::Internal {
+                    details: e.to_string(),
+                })?;
+        }
         for (script_buf, amount_sat) in witness_recipients {
             builder.add_recipient(script_buf.clone(), BdkAmount::from_sat(*amount_sat));
         }
@@ -5047,6 +5275,23 @@ pub trait WalletOnline: WalletOffline {
         })?;
         self.add_non_witness_utxos(&mut psbt);
 
+        if tapret {
+            // the tapret host takes the place of the OP_RETURN, so the witness recipients keep
+            // their vouts and it's the first P2TR output, where the commitment goes
+            let i = psbt
+                .unsigned_tx
+                .output
+                .iter()
+                .position(|o| o.script_pubkey == change_addr)
+                .ok_or(Error::Internal {
+                    details: s!("tapret needs a BTC change output to host the commitment"),
+                })?;
+            let output = psbt.unsigned_tx.output.remove(i);
+            psbt.unsigned_tx.output.insert(0, output);
+            let output = psbt.outputs.remove(i);
+            psbt.outputs.insert(0, output);
+        }
+
         let btc_change = psbt
             .unsigned_tx
             .output
@@ -5061,15 +5306,57 @@ pub trait WalletOnline: WalletOffline {
         Ok((psbt, btc_change))
     }
 
+    /// The PSBT input spending an output with a tweaked key: the key origin lets the signer
+    /// derive the key, which it tweaks with the merkle root for a key spend.
+    fn tweaked_psbt_input(
+        &self,
+        t: &DbTweakedTxo,
+    ) -> Result<bdk_wallet::bitcoin::psbt::Input, Error> {
+        let bad = |what: &str| Error::Internal {
+            details: format!("tweaked TXO {}:{}: bad {what}", t.txid, t.vout),
+        };
+        let txid = bdk_wallet::bitcoin::Txid::from_str(&t.txid).map_err(|_| bad("txid"))?;
+        let prev_tx = self
+            .bdk_wallet()
+            .tx_graph()
+            .get_tx(txid)
+            .ok_or_else(|| bad("TX (unknown to BDK)"))?;
+        let witness_utxo = prev_tx
+            .output
+            .get(t.vout as usize)
+            .cloned()
+            .ok_or_else(|| bad("vout"))?;
+        let internal_key = bdk_wallet::bitcoin::XOnlyPublicKey::from_str(&t.internal_key)
+            .map_err(|_| bad("key"))?;
+        let merkle_root = bdk_wallet::bitcoin::taproot::TapNodeHash::from_str(&t.merkle_root)
+            .map_err(|_| bad("root"))?;
+        let (fingerprint, path) = t.key_origin.split_once('/').ok_or_else(|| bad("origin"))?;
+        let origin = (
+            bdk_wallet::bitcoin::bip32::Fingerprint::from_str(fingerprint)
+                .map_err(|_| bad("fingerprint"))?,
+            bdk_wallet::bitcoin::bip32::DerivationPath::from_str(path).map_err(|_| bad("path"))?,
+        );
+        Ok(bdk_wallet::bitcoin::psbt::Input {
+            witness_utxo: Some(witness_utxo),
+            non_witness_utxo: Some(prev_tx.as_ref().clone()),
+            tap_internal_key: Some(internal_key),
+            tap_merkle_root: Some(merkle_root),
+            tap_key_origins: BTreeMap::from([(internal_key, (vec![], origin))]),
+            ..Default::default()
+        })
+    }
+
     fn try_prepare_psbt(
         &mut self,
         input_unspents: &[LocalUnspent],
         all_inputs: &mut HashSet<BdkOutPoint>,
         witness_recipients: &Vec<(ScriptBuf, u64)>,
         fee_rate: FeeRate,
+        tweaked: &[DbTweakedTxo],
     ) -> Result<(Psbt, Option<BtcChange>), Error> {
         Ok(loop {
-            break match self.prepare_psbt(all_inputs.clone(), witness_recipients, fee_rate) {
+            break match self.prepare_psbt(all_inputs.clone(), witness_recipients, fee_rate, tweaked)
+            {
                 Ok(res) => res,
                 Err(Error::InsufficientBitcoins { .. }) => {
                     let used_txos: Vec<Outpoint> =
@@ -5106,6 +5393,43 @@ pub trait WalletOnline: WalletOffline {
                 Err(e) => return Err(e),
             };
         })
+    }
+
+    /// Save the data to spend the output at `vout` of the PSBT, whose key has just been tweaked
+    /// by a tapret commitment, returning its internal key and merkle root.
+    fn save_tweaked_txo(
+        &self,
+        txn: &DbTxn,
+        psbt: &Psbt,
+        vout: u32,
+    ) -> Result<(String, String), Error> {
+        let output = &psbt.outputs[vout as usize];
+        let missing = |what: &str| Error::Internal {
+            details: format!("tapret host without {what}"),
+        };
+        let internal_key = output
+            .tap_internal_key
+            .ok_or_else(|| missing("internal key"))?;
+        let merkle_root = output
+            .tap_tree
+            .as_ref()
+            .ok_or_else(|| missing("tap tree"))?
+            .root_hash();
+        let (fingerprint, path) = &output
+            .tap_key_origins
+            .get(&internal_key)
+            .ok_or_else(|| missing("key origin"))?
+            .1;
+        let (internal_key, merkle_root) = (internal_key.to_string(), merkle_root.to_string());
+        txn.set_tweaked_txo(DbTweakedTxoActMod {
+            txid: ActiveValue::Set(psbt.get_txid().to_string()),
+            vout: ActiveValue::Set(vout),
+            internal_key: ActiveValue::Set(internal_key.clone()),
+            key_origin: ActiveValue::Set(format!("{fingerprint}/{path}")),
+            merkle_root: ActiveValue::Set(merkle_root.clone()),
+            ..Default::default()
+        })?;
+        Ok((internal_key, merkle_root))
     }
 
     fn get_beneficiary_seal(
@@ -5595,6 +5919,16 @@ pub trait WalletOnline: WalletOffline {
                 let transition = mock_spam_recipient_assignments(transition);
                 #[cfg(test)]
                 mock_spam_hidden_spends(psbt, &transition);
+                pay_hook!("C2", {
+                    "asset_id": asset_id,
+                    "opid": transition.id().to_string(),
+                    "inputs": format!("{:?}", transition.inputs),
+                    "assignments": format!("{:?}", transition.assignments),
+                    "beneficiaries": beneficiaries.iter().map(|(seal, id)| serde_json::json!({
+                        "recipient_id": id,
+                        "seal": format!("{seal:?}"),
+                    })).collect::<Vec<_>>(),
+                });
                 if matches!(transfer_info.main_transition, MainTransition::Mint { .. }) {
                     opid = Some(transition.id().to_string());
                 }
@@ -5671,24 +6005,42 @@ pub trait WalletOnline: WalletOffline {
         psbt.push_rgb_transitions(extra_transitions)
             .map_err(InternalError::from)?;
 
-        let opreturn_index = psbt
-            .unsigned_tx
-            .output
-            .iter()
-            .enumerate()
-            .find(|(_, o)| o.script_pubkey.is_op_return())
-            .expect("psbt should have an op_return output")
-            .0;
-        let opreturn_output = psbt.outputs.get_mut(opreturn_index).unwrap();
-        opreturn_output.set_opret_host();
+        // the commitment host is at vout 0 (see `prepare_psbt`)
+        let close_method = self.internals().close_method;
+        let host = psbt
+            .outputs
+            .get_mut(0)
+            .expect("psbt should have a commitment host");
+        match close_method {
+            CloseMethod::OpretFirst => host.set_opret_host(),
+            CloseMethod::TapretFirst => host.set_tapret_host(),
+        };
         let entropy = rand::rng().random_range(0..u64::MAX);
+        host.set_mpc_entropy(entropy).map_err(InternalError::from)?;
 
-        opreturn_output
-            .set_mpc_entropy(entropy)
-            .map_err(InternalError::from)?;
-
-        psbt.set_rgb_close_method(CloseMethod::OpretFirst);
+        psbt.set_rgb_close_method(close_method);
         let fascia = psbt.rgb_commit().map_err(InternalError::from)?;
+        // read only by the trace hook
+        #[cfg_attr(not(feature = "pay-trace"), allow(unused_variables))]
+        let tweak = if close_method == CloseMethod::TapretFirst {
+            Some(self.save_tweaked_txo(txn, psbt, 0)?)
+        } else {
+            None
+        };
+        pay_hook!("C3", {
+            "method": format!("{close_method}"),
+            "host_vout": 0,
+            "tweak": tweak.map(|t| serde_json::json!({
+                "internal_key": t.0,
+                "merkle_root": t.1,
+            })),
+            "entropy": entropy,
+            "txid": psbt.get_txid().to_string(),
+            "bundles": fascia.bundles().iter().map(|(cid, b)| serde_json::json!({
+                "contract_id": cid.to_string(),
+                "bundle_id": b.bundle_id().to_string(),
+            })).collect::<Vec<_>>(),
+        });
         strip_rgb_data(psbt);
         check_psbt_parsable(psbt)?;
         fs::create_dir_all(&transfer_dir)?;
@@ -6844,8 +7196,11 @@ pub trait WalletOnline: WalletOffline {
             &mut all_inputs,
             witness_recipients,
             fee_rate_checked,
+            &txn.iter_tweaked_txos()?,
         )?;
-        psbt.unsigned_tx.output[0].script_pubkey = ScriptBuf::new_op_return([]);
+        if self.internals().close_method == CloseMethod::OpretFirst {
+            psbt.unsigned_tx.output[0].script_pubkey = ScriptBuf::new_op_return([]);
+        }
 
         // prepare RGB PSBT
         let begin_operation_data = match self.prepare_rgb_psbt(
@@ -7098,6 +7453,16 @@ pub trait WalletOnline: WalletOffline {
                 };
                 transfer_info_map.insert(asset_id.clone(), transfer_info);
             }
+
+            pay_hook!("C1", {
+                "inputs": transfer_info_map.iter().map(|(asset_id, t)| serde_json::json!({
+                    "asset_id": asset_id,
+                    "outpoints": t.asset_spend.input_outpoints.iter().map(|o| o.to_string()).collect::<Vec<_>>(),
+                    "allocations": format!("{:?}", t.asset_spend.assignments_collected),
+                    "btc": t.asset_spend.input_btc_amt,
+                })).collect::<Vec<_>>(),
+                "recipients": recipient_map.values().flatten().map(|r| r.recipient_id.clone()).collect::<Vec<_>>(),
+            });
 
             // now that the assignments are confirmed available (select_rgb_inputs succeeded), ensure
             // each invoice can still accept a transfer on (one of) its proxies, proceeding only if
@@ -7437,6 +7802,23 @@ pub trait WalletOnline: WalletOffline {
                 details: s!("simulated wallet crash in send_end"),
             });
         }
+
+        pay_hook!("C5", {
+            "txid": txid,
+            "batch_transfer_idx": batch_transfer_idx,
+            "donation": info_contents.donation,
+            "posted": !operation_expired,
+            "sender_endpoint": info_contents.sender_transport_endpoint,
+            "transfers": info_contents.transfers.iter().map(|(asset_id, t)| serde_json::json!({
+                "asset_id": asset_id,
+                "consignment_hash": consignment_hashes[asset_id],
+                "recipients": t.recipients.iter().map(|r| serde_json::json!({
+                    "recipient_id": r.recipient_id,
+                    "transfer_id": r.proxy_ids(&sender_pubkey_hex).1,
+                    "endpoints": r.transport_endpoints.iter().map(|e| e.endpoint.clone()).collect::<Vec<_>>(),
+                })).collect::<Vec<_>>(),
+            })).collect::<Vec<_>>(),
+        });
 
         Ok(OperationResult {
             txid,
@@ -8590,6 +8972,7 @@ mod tests {
             operation_secret_key: None,
             broadcast_deadline,
             retention_deadline: None,
+            quota: None,
         }
     }
 

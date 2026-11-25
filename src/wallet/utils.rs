@@ -532,6 +532,20 @@ pub(crate) fn hash_bytes_hex(data: &[u8]) -> String {
     hex::encode(hash_bytes(data))
 }
 
+/// Finalize the signed key spends of outputs with a tweaked key, which BDK's finalizer skips as
+/// no descriptor of the wallet matches their script.
+#[cfg(feature = "wallet")]
+pub(crate) fn finalize_tweaked_inputs(psbt: &mut Psbt) {
+    for input in &mut psbt.inputs {
+        if input.final_script_witness.is_none()
+            && input.tap_merkle_root.is_some()
+            && let Some(sig) = input.tap_key_sig
+        {
+            input.final_script_witness = Some(bdk_wallet::bitcoin::Witness::p2tr_key_spend(&sig));
+        }
+    }
+}
+
 /// Remove the RGB data (operations, consumers and commitment data) from the given PSBT, once they
 /// are committed: the commitment is in its TX and the operations are in the fascia, so they aren't
 /// needed to sign it and broadcast its TX, and, spending UTXOs with many allocations, they could

@@ -345,6 +345,7 @@ fn encryption_variants() {
                 TRANSPORT_ENDPOINTS.clone(),
                 MIN_CONFIRMATIONS,
                 Some(encryption),
+                1,
             )
             .unwrap();
         let recipient_map = HashMap::from([(
@@ -2958,6 +2959,7 @@ fn recipient_refuses_tampered_consignment() {
             TRANSPORT_ENDPOINTS.clone(),
             MIN_CONFIRMATIONS,
             Some(Encryption::Unsupported),
+            1,
         )
         .unwrap();
 
@@ -3028,6 +3030,7 @@ fn recipient_refuses_consignment_not_paying_it() {
             TRANSPORT_ENDPOINTS.clone(),
             MIN_CONFIRMATIONS,
             Some(Encryption::Unsupported),
+            1,
         )
         .unwrap();
     let consignment_path = party
@@ -4270,6 +4273,7 @@ fn fail() {
         transport_endpoints,
         MIN_CONFIRMATIONS,
         None,
+        1,
     );
     assert!(matches!(result, Err(Error::NoValidTransportEndpoint)));
 
@@ -6532,6 +6536,7 @@ fn min_confirmations_common(
             TRANSPORT_ENDPOINTS.clone(),
             min_confirmations,
             None,
+            1,
         )
         .unwrap();
     let recipient_map = HashMap::from([(
@@ -6625,6 +6630,7 @@ fn min_confirmations_common(
             TRANSPORT_ENDPOINTS.clone(),
             min_confirmations,
             None,
+            1,
         )
         .unwrap();
     let recipient_map = HashMap::from([(
@@ -9089,6 +9095,7 @@ fn blinded_change_failed_xfer() {
             TRANSPORT_ENDPOINTS.clone(),
             MIN_CONFIRMATIONS,
             None,
+            1,
         )
         .unwrap();
     let recipient_map = HashMap::from([(
@@ -9245,6 +9252,7 @@ fn blinded_change_send_begin_only() {
             TRANSPORT_ENDPOINTS.clone(),
             MIN_CONFIRMATIONS,
             None,
+            1,
         )
         .unwrap();
     let recipient_map = HashMap::from([(
@@ -9403,6 +9411,7 @@ fn donation_recipient_nack() {
             TRANSPORT_ENDPOINTS.clone(),
             MIN_CONFIRMATIONS,
             None,
+            1,
         )
         .unwrap();
     let recipient_map = HashMap::from([(
@@ -10247,6 +10256,7 @@ fn unsafe_history_waits_for_safe_height() {
             vec![],
             2,
             None,
+            1,
         )
         .unwrap();
     let recipient_map_2 = HashMap::from([(
@@ -10434,6 +10444,7 @@ fn out_of_band_success() {
             vec![],
             MIN_CONFIRMATIONS,
             None,
+            1,
         )
         .unwrap();
     let receive_witness = rcv_party
@@ -10446,6 +10457,7 @@ fn out_of_band_success() {
             vec![],
             MIN_CONFIRMATIONS,
             None,
+            1,
         )
         .unwrap();
     // the out-of-band exchange stores no transport endpoint at all
@@ -10604,6 +10616,7 @@ fn out_of_band_fail() {
             vec![],
             MIN_CONFIRMATIONS,
             None,
+            1,
         )
         .unwrap();
     let recipient_map = HashMap::from([(
@@ -10722,6 +10735,7 @@ fn out_of_band_fail() {
             vec![],
             MIN_CONFIRMATIONS,
             None,
+            1,
         )
         .unwrap();
     let recipient_map = HashMap::from([(
@@ -10805,6 +10819,7 @@ fn out_of_band_fail() {
             vec![],
             MIN_CONFIRMATIONS,
             None,
+            1,
         )
         .unwrap();
     let recipient_map = HashMap::from([(
@@ -10889,6 +10904,7 @@ fn out_of_band_media() {
             vec![],
             MIN_CONFIRMATIONS,
             None,
+            1,
         )
         .unwrap();
     let receive_data_2 = rcv_party
@@ -10901,6 +10917,7 @@ fn out_of_band_media() {
             vec![],
             MIN_CONFIRMATIONS,
             None,
+            1,
         )
         .unwrap();
     let receive_data_3 = rcv_party
@@ -10913,6 +10930,7 @@ fn out_of_band_media() {
             vec![],
             MIN_CONFIRMATIONS,
             None,
+            1,
         )
         .unwrap();
 
@@ -11042,6 +11060,7 @@ fn out_of_band_media_cleanup() {
             vec![],
             MIN_CONFIRMATIONS,
             None,
+            1,
         )
         .unwrap();
 
@@ -11242,6 +11261,7 @@ fn out_of_band_mixed_batch() {
             vec![],
             MIN_CONFIRMATIONS,
             None,
+            1,
         )
         .unwrap();
 
@@ -11383,6 +11403,7 @@ fn out_of_band_consignment_multiple_receives() {
             vec![],
             MIN_CONFIRMATIONS,
             None,
+            1,
         )
         .unwrap();
     let receive_2 = rcv_party
@@ -11395,6 +11416,7 @@ fn out_of_band_consignment_multiple_receives() {
             vec![],
             MIN_CONFIRMATIONS,
             None,
+            1,
         )
         .unwrap();
 

@@ -179,6 +179,22 @@ macro_rules! assert_matches {
     }};
 }
 
+/// Prints one traced step of a transfer to stderr as `[hook] {json}`, for rgb-pay.
+#[cfg(feature = "pay-trace")]
+macro_rules! pay_hook {
+    ($step:literal, { $($body:tt)* }) => {{
+        let mut ev = serde_json::json!({ $($body)* });
+        ev["step"] = serde_json::json!($step);
+        eprintln!("[hook] {ev}");
+    }};
+}
+
+/// Without the `pay-trace` feature, tracing compiles to nothing.
+#[cfg(not(feature = "pay-trace"))]
+macro_rules! pay_hook {
+    ($($t:tt)*) => {};
+}
+
 #[cfg(feature = "_validation")]
 pub(crate) mod api;
 #[cfg(feature = "wallet")]
@@ -570,7 +586,7 @@ use crate::wallet::utils::INDEXER_STOP_GAP;
 #[cfg(feature = "_online")]
 use crate::wallet::utils::write_fascia;
 #[cfg(feature = "wallet")]
-use crate::wallet::utils::{check_psbt_parsable, strip_rgb_data};
+use crate::wallet::utils::{check_psbt_parsable, finalize_tweaked_inputs, strip_rgb_data};
 #[cfg(feature = "_online")]
 use crate::{
     api::{
@@ -646,11 +662,12 @@ use crate::{
             transport_endpoint::{
                 ActiveModel as DbTransportEndpointActMod, Model as DbTransportEndpoint,
             },
+            tweaked_txo::{ActiveModel as DbTweakedTxoActMod, Model as DbTweakedTxo},
             txo::{ActiveModel as DbTxoActMod, Model as DbTxo},
             wallet_transaction::Model as DbWalletTransaction,
         },
         enums::{ColoringType, RecipientTypeFull, TransportEndpointKind},
-        group_colorings_by_asset_transfer,
+        group_colorings_by_asset_transfer, invoice_slots, recipient_id_of_receive_key,
     },
     encryption::{gen_ed25519, sha256_digest},
     error::InternalError,

@@ -290,6 +290,7 @@ pub(crate) fn blind_receive(
         transport_endpoints,
         min_confirmations,
         encryption,
+        1,
     )?;
     Ok(serde_json::to_string(&res)?)
 }
@@ -1134,6 +1135,7 @@ pub(crate) fn witness_receive(
         transport_endpoints,
         min_confirmations,
         encryption,
+        1,
     )?;
     Ok(serde_json::to_string(&res)?)
 }

@@ -222,6 +222,8 @@ pub struct WalletInternals {
     pub(crate) bdk_pending: Arc<Mutex<ChangeSet>>,
     #[cfg(feature = "_online")]
     pub(crate) online_data: Option<OnlineData>,
+    /// how the next transfers commit to their operations (opret by default)
+    pub(crate) close_method: CloseMethod,
 }
 
 impl WalletInternals {
@@ -690,7 +692,14 @@ pub trait WalletCore {
             let Some(script) = script_buf_from_recipient_id(recipient_id)? else {
                 continue;
             };
-            receives.insert(script.to_hex_string(), batch_transfer.clone());
+            receives
+                .entry(script.to_hex_string())
+                .and_modify(|b| {
+                    if !b.status.pending() {
+                        *b = batch_transfer.clone();
+                    }
+                })
+                .or_insert_with(|| batch_transfer.clone());
             receives_by_asset_transfer.insert(transfer.asset_transfer_idx, batch_transfer);
         }
 
@@ -926,6 +935,25 @@ pub trait WalletCore {
                 txn.del_pending_witness_script(script)?;
             }
             txn.set_txo(new_db_utxo.clone())?;
+        }
+
+        // BDK can't see the outputs with a tweaked key, but it knows their TX once it's
+        // broadcast, as it spends the wallet's outputs
+        for tweaked in txn.iter_tweaked_txos()? {
+            let outpoint = Outpoint {
+                txid: tweaked.txid.clone(),
+                vout: tweaked.vout,
+            };
+            let Some(db_txo) = txn.get_txo(&outpoint)? else {
+                continue;
+            };
+            let known = bdk_wallet::bitcoin::Txid::from_str(&tweaked.txid)
+                .is_ok_and(|txid| self.bdk_wallet().tx_graph().get_tx(txid).is_some());
+            if !db_txo.exists && known {
+                let mut db_txo: DbTxoActMod = db_txo.into();
+                db_txo.exists = ActiveValue::Set(true);
+                txn.update_txo(db_txo)?;
+            }
         }
 
         Ok(())

@@ -1167,6 +1167,7 @@ fn out_of_band_mint_refused() {
             &invoice_id(&receive_data.recipient_id, &receive_data.public_key),
             &receive_data.expiration_timestamp.to_string(),
             &receive_data.public_key,
+            1,
             None,
         )
         .unwrap();
@@ -1625,6 +1626,7 @@ fn received_mint_amount() {
                 TRANSPORT_ENDPOINTS.clone(),
                 MIN_CONFIRMATIONS,
                 None,
+                1,
             )
             .unwrap();
         let recipient = Recipient {
@@ -1801,6 +1803,7 @@ fn mint_checked_by_fail_all() {
             TRANSPORT_ENDPOINTS.clone(),
             MIN_CONFIRMATIONS,
             None,
+            1,
         )
         .unwrap();
     let recipient = Recipient {
@@ -2984,6 +2987,7 @@ fn receive_mint_right_on_utxo_with_one() {
             TRANSPORT_ENDPOINTS.clone(),
             MIN_CONFIRMATIONS,
             None,
+            1,
         )
     };
 

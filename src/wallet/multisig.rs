@@ -1116,6 +1116,7 @@ impl MultisigWallet {
                 bdk_pending: Arc::new(Mutex::new(ChangeSet::default())),
                 #[cfg(feature = "_online")]
                 online_data: None,
+                close_method: CloseMethod::OpretFirst,
             },
             keys,
         })
@@ -1554,6 +1555,7 @@ impl MultisigWallet {
             transport_endpoints,
             recipient_type,
             encryption,
+            1,
         )?;
 
         // post operation and metadata to hub
@@ -1877,6 +1879,7 @@ impl MultisigWallet {
 
         // store transfer
         let receive_data_internal = ReceiveDataInternal {
+            quota: 1,
             asset_id: invoice_data.asset_id.clone(),
             detected_assignment: invoice_data.assignment.clone(),
             invoice_string: receive_metadata.invoice.clone(),

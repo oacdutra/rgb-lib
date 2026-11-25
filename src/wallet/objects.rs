@@ -1245,6 +1245,7 @@ pub struct TransferData {
     pub(crate) expiration_timestamp: Option<i64>,
     pub(crate) consignment_path: Option<String>,
     pub(crate) psbt_path: Option<String>,
+    pub(crate) quota: Option<u32>,
 }
 
 /// Data derived from an asset transfer's colorings, shared by every transfer connected to it.
@@ -1332,6 +1333,10 @@ pub struct Transfer {
     pub consignment_path: Option<String>,
     /// Path of the unsigned PSBT produced by the `_begin` step, when available
     pub psbt_path: Option<String>,
+    /// Number of transfers the invoice of this receive accepts, when above 1
+    pub quota: Option<u32>,
+    /// Index of the transfer of the invoice this transfer was received to, when it has a quota
+    pub invoice_transfer_idx: Option<i32>,
 }
 
 impl DbTransfer {
@@ -1360,6 +1365,8 @@ impl DbTransfer {
             invoice_string: self.invoice_string.clone(),
             consignment_path: td.consignment_path,
             psbt_path: td.psbt_path,
+            quota: td.quota,
+            invoice_transfer_idx: self.invoice_idx,
         }
     }
 }
@@ -1436,6 +1443,8 @@ pub struct ReceiveDataInternal {
     /// For a blind receive reserved on proxies, the invoice expiration plus the longest retention
     /// grace among them, until which a transfer to the invoice can still be downloaded
     pub(crate) retention_deadline: Option<i64>,
+    /// Number of transfers the invoice accepts
+    pub(crate) quota: u32,
 }
 
 // ────────────────────────────────────────────────────────────
