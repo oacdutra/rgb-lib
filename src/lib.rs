@@ -320,7 +320,7 @@ use bdk_wallet::{
     ChangeSet, KeychainKind, LocalOutput, SignOptions, Wallet as BdkWallet,
     bitcoin::{
         Address as BdkAddress, Amount as BdkAmount, BlockHash, Network as BdkNetwork, NetworkKind,
-        OutPoint as BdkOutPoint, TxOut,
+        OutPoint as BdkOutPoint, TxOut, XOnlyPublicKey as BdkXOnlyPublicKey,
         bip32::{ChildNumber, DerivationPath, Fingerprint, KeySource, Xpriv, Xpub},
         consensus::{Decodable, Encodable},
         hashes::Hash as Sha256Hash,

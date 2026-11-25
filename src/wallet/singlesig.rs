@@ -334,7 +334,16 @@ impl Wallet {
         psbt: &mut Psbt,
         sign_options: Option<SignOptions>,
     ) -> Result<(), Error> {
-        let sign_options = sign_options.unwrap_or_default();
+        let mut sign_options = sign_options.unwrap_or_default();
+        // an RSP output is spent with no previous TX, which BDK can't verify: when every input is
+        // taproot this is safe, as the signatures commit to all the previous outputs
+        if psbt.inputs.iter().all(|i| {
+            i.witness_utxo
+                .as_ref()
+                .is_some_and(|o| o.script_pubkey.is_p2tr())
+        }) {
+            sign_options.trust_witness_utxo = true;
+        }
         let [colored, vanilla] = &self.signers;
         self.bdk_wallet()
             .sign_with_signers(psbt, &[colored, vanilla], sign_options)
@@ -733,6 +742,7 @@ impl Wallet {
             RecipientType::Blind,
             encryption,
             quota,
+            false,
         )?;
         let batch_transfer_idx =
             self.store_receive_transfer(&txn, &receive_data_internal, min_confirmations)?;
@@ -821,12 +831,67 @@ impl Wallet {
             RecipientType::Witness,
             encryption,
             quota,
+            false,
         )?;
         let batch_transfer_idx =
             self.store_receive_transfer(&txn, &receive_data_internal, min_confirmations)?;
         self.update_backup_info(&txn, false)?;
         self.persist_and_commit(txn)?;
         info!(self.logger(), "Witness receive completed");
+        Ok(ReceiveData {
+            invoice: receive_data_internal.invoice_string,
+            recipient_id: receive_data_internal.recipient_id,
+            expiration_timestamp: receive_data_internal.expiration_timestamp as u64,
+            batch_transfer_idx,
+            public_key: hex::encode(&receive_data_internal.recipient_pubkey),
+        })
+    }
+
+    /// Reserve an RSP address (`rsp1…`, RGB silent payments) on the given proxies, accepting up to
+    /// `quota` transfers until `expiration_timestamp`, of the asset with ID `asset_id` if given.
+    ///
+    /// Each payer pays a new output, derived from the internal key of a new colored taproot
+    /// address and the secret it shares with the reservation key, and broadcasts without waiting
+    /// for an ACK. The wallet must be taproot. The address holds no expiration and no quota: the
+    /// payers get them from the proxy.
+    pub fn rsp_receive(
+        &mut self,
+        online: Online,
+        asset_id: Option<String>,
+        expiration_timestamp: u64,
+        transport_endpoints: Vec<String>,
+        min_confirmations: u8,
+        quota: u32,
+    ) -> Result<ReceiveData, Error> {
+        info!(
+            self.logger(),
+            "Receiving via RSP for asset '{:?}' with expiration '{}'...",
+            asset_id,
+            expiration_timestamp,
+        );
+        if transport_endpoints.is_empty() {
+            return Err(Error::InvalidTransportEndpoints {
+                details: s!("an RSP address needs a transport endpoint"),
+            });
+        }
+        let txn = self.database().begin_transaction()?;
+        let receive_data_internal = self.create_receive_data(
+            &txn,
+            Some(online),
+            asset_id,
+            Assignment::Any,
+            expiration_timestamp as i64,
+            transport_endpoints,
+            RecipientType::Witness,
+            None,
+            quota,
+            true,
+        )?;
+        let batch_transfer_idx =
+            self.store_receive_transfer(&txn, &receive_data_internal, min_confirmations)?;
+        self.update_backup_info(&txn, false)?;
+        self.persist_and_commit(txn)?;
+        info!(self.logger(), "RSP receive completed");
         Ok(ReceiveData {
             invoice: receive_data_internal.invoice_string,
             recipient_id: receive_data_internal.recipient_id,

@@ -1321,6 +1321,7 @@ pub trait WalletOffline: WalletBackup {
         recipient_type: RecipientType,
         encryption: Option<Encryption>,
         quota: u32,
+        rsp: bool,
     ) -> Result<ReceiveDataInternal, Error> {
         let encryption = encryption.unwrap_or(Encryption::Required);
 
@@ -1406,7 +1407,9 @@ pub trait WalletOffline: WalletBackup {
                 let script_pubkey = self.get_new_address()?.script_pubkey();
                 let beneficiary = beneficiary_from_script_buf(script_pubkey.clone());
                 let recipient_type_full = RecipientTypeFull::Witness { vout: None };
-                (beneficiary, recipient_type_full, None, Some(script_pubkey))
+                // an RSP receive is never paid at its address, only at outputs derived from it
+                let script_pubkey = (!rsp).then_some(script_pubkey);
+                (beneficiary, recipient_type_full, None, script_pubkey)
             }
         };
 
@@ -1416,7 +1419,16 @@ pub trait WalletOffline: WalletBackup {
         let network: ChainNet = self.bitcoin_network().into();
 
         let beneficiary = XChainNet::with(network, beneficiary);
-        let recipient_id = beneficiary.to_string();
+        let recipient_id = if rsp {
+            let index = self
+                .bdk_wallet()
+                .derivation_index(KeychainKind::External)
+                .ok_or(InternalError::Unexpected)?;
+            let (key, _) = self.rsp_key(index)?;
+            crate::no_wallet::rsp::recipient_id(key, BitcoinNetwork::try_from(network)?)
+        } else {
+            beneficiary.to_string()
+        };
         debug!(self.logger(), "Recipient ID: {recipient_id}");
         let (schema, contract_id) = if let Some(aid) = asset_id.clone() {
             let asset = txn.check_asset_exists(aid.clone())?;
@@ -1490,20 +1502,23 @@ pub trait WalletOffline: WalletBackup {
         invoice_builder = invoice_builder.set_encryption(encryption.into());
 
         let invoice = invoice_builder.finish();
-        let invoice_string = if quota > 1 {
-            crate::no_wallet::rab::encode(&InvoiceData {
-                recipient_id: recipient_id.clone(),
-                asset_schema: None,
-                asset_id: asset_id.clone(),
-                assignment: assignment.clone(),
-                assignment_name: None,
-                network: BitcoinNetwork::try_from(network)?,
-                expiration_timestamp: Some(expiration_timestamp as u64),
-                transport_endpoints: transport_endpoints.clone(),
-                public_key: Some(hex::encode(recipient_vk.to_bytes())),
-                encryption,
-                unknown_query_params: HashMap::new(),
-            })?
+        let invoice_data = InvoiceData {
+            recipient_id: recipient_id.clone(),
+            asset_schema: None,
+            asset_id: asset_id.clone(),
+            assignment: assignment.clone(),
+            assignment_name: None,
+            network: BitcoinNetwork::try_from(network)?,
+            expiration_timestamp: Some(expiration_timestamp as u64),
+            transport_endpoints: transport_endpoints.clone(),
+            public_key: Some(hex::encode(recipient_vk.to_bytes())),
+            encryption,
+            unknown_query_params: HashMap::new(),
+        };
+        let invoice_string = if rsp {
+            crate::no_wallet::rsp::encode(&invoice_data)?
+        } else if quota > 1 {
+            crate::no_wallet::rab::encode(&invoice_data)?
         } else {
             invoice.to_string()
         };
@@ -1782,6 +1797,33 @@ pub trait WalletOffline: WalletBackup {
 
     fn get_new_address(&mut self) -> Result<BdkAddress, Error> {
         self.get_new_addresses(KeychainKind::External, 1)
+    }
+
+    /// The internal key of the colored taproot address with the given index, the `B` of an RSP
+    /// receive, and its origin (`fingerprint/path`).
+    fn rsp_key(&self, index: u32) -> Result<(BdkXOnlyPublicKey, String), Error> {
+        let descriptor = self
+            .bdk_wallet()
+            .public_descriptor(KeychainKind::External)
+            .at_derivation_index(index)
+            .map_err(|_| InternalError::Unexpected)?;
+        let Descriptor::Tr(tr) = descriptor else {
+            return Err(Error::InvalidRecipientData {
+                details: s!("an RSP receive needs a taproot wallet"),
+            });
+        };
+        let key = tr.internal_key();
+        let path = key
+            .full_derivation_path()
+            .ok_or(InternalError::Unexpected)?;
+        let origin = format!("{}/{path}", key.master_fingerprint());
+        let key = key
+            .derive_public_key(&Secp256k1::verification_only())
+            .map_err(|_| InternalError::Unexpected)?
+            .inner
+            .x_only_public_key()
+            .0;
+        Ok((key, origin))
     }
 
     fn get_asset_balance_impl(&self, txn: &DbTxn, asset_id: String) -> Result<Balance, Error> {

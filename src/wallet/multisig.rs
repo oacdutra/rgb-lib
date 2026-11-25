@@ -1556,6 +1556,7 @@ impl MultisigWallet {
             recipient_type,
             encryption,
             1,
+            false,
         )?;
 
         // post operation and metadata to hub

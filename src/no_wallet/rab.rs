@@ -39,7 +39,7 @@ const ENCRYPTION: u8 = 5;
 const RECIPIENT_BLIND: u8 = 0;
 const RECIPIENT_WITNESS: u8 = 1;
 
-fn invalid(details: impl Into<String>) -> Error {
+pub(super) fn invalid(details: impl Into<String>) -> Error {
     Error::InvalidInvoice {
         details: details.into(),
     }
@@ -61,7 +61,7 @@ fn hrp(network: BitcoinNetwork) -> &'static str {
     }
 }
 
-fn network_byte(network: BitcoinNetwork) -> u8 {
+pub(super) fn network_byte(network: BitcoinNetwork) -> u8 {
     match network {
         BitcoinNetwork::Mainnet => 0,
         BitcoinNetwork::Testnet => 1,
@@ -72,7 +72,7 @@ fn network_byte(network: BitcoinNetwork) -> u8 {
     }
 }
 
-fn network_from_byte(byte: u8) -> Result<BitcoinNetwork, Error> {
+pub(super) fn network_from_byte(byte: u8) -> Result<BitcoinNetwork, Error> {
     [
         BitcoinNetwork::Mainnet,
         BitcoinNetwork::Testnet,
@@ -97,7 +97,7 @@ fn encryption_from_byte(byte: u8) -> Result<Encryption, Error> {
     .ok_or_else(|| invalid(format!("unknown encryption {byte}")))
 }
 
-fn array32(value: &[u8], field: &str) -> Result<[u8; 32], Error> {
+pub(super) fn array32(value: &[u8], field: &str) -> Result<[u8; 32], Error> {
     value
         .try_into()
         .map_err(|_| invalid(format!("{field}: {} bytes, expected 32", value.len())))

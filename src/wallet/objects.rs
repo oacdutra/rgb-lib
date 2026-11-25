@@ -2580,7 +2580,11 @@ pub struct ConsignmentPayment<'c> {
 
 impl DbTransfer {
     #[cfg(feature = "_online")]
-    pub(crate) fn receive_matcher(&self, blinding: Option<u64>) -> Result<ReceiveMatcher, Error> {
+    pub(crate) fn receive_matcher(
+        &self,
+        blinding: Option<u64>,
+        rsp_tweak: Option<[u8; 32]>,
+    ) -> Result<ReceiveMatcher, Error> {
         let recipient_id = self
             .recipient_id
             .clone()
@@ -2599,8 +2603,14 @@ impl DbTransfer {
                 }
             }
             RecipientTypeFull::Witness { .. } => {
-                let script_pubkey = script_buf_from_recipient_id(recipient_id)?
-                    .expect("witness recipient ID should yield a script");
+                let script_pubkey = match crate::no_wallet::rsp::internal_key(&recipient_id)? {
+                    Some(key) => crate::no_wallet::rsp::output_script(
+                        key,
+                        rsp_tweak.ok_or(InternalError::Unexpected)?,
+                    ),
+                    None => script_buf_from_recipient_id(recipient_id)?
+                        .expect("witness recipient ID should yield a script"),
+                };
                 Ok(ReceiveMatcher::Witness(script_pubkey, blinding))
             }
         }
