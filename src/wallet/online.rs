@@ -832,9 +832,18 @@ pub trait WalletOnline: WalletOffline {
 
         let script_pubkey = self.get_script_pubkey(&address)?;
 
+        // an open blind invoice keeps its UTXO for the transfers still to come
+        let invoiced: Vec<BdkOutPoint> = txn
+            .get_rgb_allocations(txn.get_unspent_txos(vec![])?, None, None, None, None)?
+            .into_iter()
+            .filter(|u| u.pending_blinded > 0)
+            .map(|u| BdkOutPoint::from(u.utxo))
+            .collect();
+
         let mut tx_builder = self.bdk_wallet_mut().build_tx();
         tx_builder
             .drain_wallet()
+            .unspendable(invoiced)
             .drain_to(script_pubkey)
             .fee_rate(fee_rate_checked);
 
@@ -2725,6 +2734,34 @@ pub trait WalletOnline: WalletOffline {
         Ok(res)
     }
 
+    /// The TXIDs of the transfers received to the invoice transfer with index `invoice_idx`, besides
+    /// the one with index `transfer_idx` and the failed ones.
+    fn invoice_received_txids(
+        &self,
+        txn: &DbTxn,
+        invoice_idx: i32,
+        transfer_idx: i32,
+    ) -> Result<HashSet<String>, Error> {
+        let db_data = txn.get_db_data(false)?;
+        Ok(db_data
+            .transfers
+            .iter()
+            .filter(|t| t.invoice_idx == Some(invoice_idx) && t.idx != transfer_idx)
+            .filter_map(|t| {
+                let at = db_data
+                    .asset_transfers
+                    .iter()
+                    .find(|at| at.idx == t.asset_transfer_idx)?;
+                db_data
+                    .batch_transfers
+                    .iter()
+                    .find(|bt| bt.idx == at.batch_transfer_idx)
+            })
+            .filter(|bt| bt.status != TransferStatus::Failed)
+            .filter_map(|bt| bt.txid.clone())
+            .collect())
+    }
+
     /// Create a receive for each new transfer to an invoice with a quota, up to it, pinned to its
     /// proxy transfer ID. Returns whether one was created.
     fn spawn_invoice_transfers(&self, txn: &DbTxn, db_data: &DbData) -> Result<bool, Error> {
@@ -3319,6 +3356,12 @@ pub trait WalletOnline: WalletOffline {
         // locate the payment to us, now that the consignment structure has been validated
         let spent = Self::known_spent_opouts(&consignment);
         let mut payments: Vec<_> = self.find_payments(&consignment, &matcher, &spent).collect();
+        // the seal of an invoice with a quota is shared, so the history may hold its earlier
+        // payments, already received
+        if let Some(invoice_idx) = transfer.invoice_idx {
+            let received = self.invoice_received_txids(txn, invoice_idx, transfer.idx)?;
+            payments.retain(|p| !received.contains(&p.bundle.witness_id().to_string()));
+        }
         if payments.len() != 1 {
             if payments.is_empty() {
                 error!(
