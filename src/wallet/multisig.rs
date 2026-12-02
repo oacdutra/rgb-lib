@@ -1566,6 +1566,7 @@ impl MultisigWallet {
             // invoices and addresses cannot be reused by multisig wallets
             1,
             None,
+            false,
         )?;
 
         // post operation and metadata to hub

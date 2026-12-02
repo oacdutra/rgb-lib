@@ -213,6 +213,8 @@ esplora_validation = [
     "rgb-ops/esplora_blocking",
 ]
 camel_case = []
+# print each traced step of a transfer to stderr (rgb-pay)
+pay-trace = ["wallet"]
 
 [profile.release]
 # make overflow bugs fail loudly instead of producing wrong amounts

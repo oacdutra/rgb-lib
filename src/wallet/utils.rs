@@ -532,6 +532,56 @@ pub(crate) fn hash_bytes_hex(data: &[u8]) -> String {
     hex::encode(hash_bytes(data))
 }
 
+/// The PSBT input spending the tweaked TXO `t` by its key path: the key origin lets the signer
+/// derive the key, which it tweaks with the merkle root. Its previous output is rebuilt from them
+/// and `btc_amount`, as the TX paying it spends no output of this wallet.
+#[cfg(feature = "_online")]
+pub(crate) fn tweaked_psbt_input(
+    t: &DbTweakedTxo,
+    btc_amount: u64,
+) -> Result<bdk_wallet::bitcoin::psbt::Input, Error> {
+    let bad = |what: &str| Error::Internal {
+        details: format!("tweaked TXO {}:{}: bad {what}", t.txid, t.vout),
+    };
+    let internal_key = BdkXOnlyPublicKey::from_str(&t.internal_key).map_err(|_| bad("key"))?;
+    let merkle_root = bdk_wallet::bitcoin::taproot::TapNodeHash::from_str(&t.merkle_root)
+        .map_err(|_| bad("root"))?;
+    let witness_utxo = TxOut {
+        value: BdkAmount::from_sat(btc_amount),
+        script_pubkey: ScriptBuf::new_p2tr(
+            &Secp256k1::verification_only(),
+            internal_key,
+            Some(merkle_root),
+        ),
+    };
+    let (fingerprint, path) = t.key_origin.split_once('/').ok_or_else(|| bad("origin"))?;
+    let origin = (
+        Fingerprint::from_str(fingerprint).map_err(|_| bad("fingerprint"))?,
+        DerivationPath::from_str(path).map_err(|_| bad("path"))?,
+    );
+    Ok(bdk_wallet::bitcoin::psbt::Input {
+        witness_utxo: Some(witness_utxo),
+        tap_internal_key: Some(internal_key),
+        tap_merkle_root: Some(merkle_root),
+        tap_key_origins: BTreeMap::from([(internal_key, (vec![], origin))]),
+        ..Default::default()
+    })
+}
+
+/// Finalize the signed key spends of outputs with a tweaked key, which BDK's finalizer skips as
+/// no descriptor of the wallet matches their script.
+#[cfg(feature = "wallet")]
+pub(crate) fn finalize_tweaked_inputs(psbt: &mut Psbt) {
+    for input in &mut psbt.inputs {
+        if input.final_script_witness.is_none()
+            && input.tap_merkle_root.is_some()
+            && let Some(sig) = input.tap_key_sig
+        {
+            input.final_script_witness = Some(bdk_wallet::bitcoin::Witness::p2tr_key_spend(&sig));
+        }
+    }
+}
+
 /// Remove the RGB data (operations, consumers and commitment data) from the given PSBT, once they
 /// are committed: the commitment is in its TX and the operations are in the fascia, so they aren't
 /// needed to sign it and broadcast its TX, and, spending UTXOs with many allocations, they could

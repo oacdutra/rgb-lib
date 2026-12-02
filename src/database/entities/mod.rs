@@ -41,5 +41,6 @@ pub mod token_media;
 pub mod transfer;
 pub mod transfer_transport_endpoint;
 pub mod transport_endpoint;
+pub mod tweaked_txo;
 pub mod txo;
 pub mod wallet_transaction;

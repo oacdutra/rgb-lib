@@ -39,5 +39,6 @@ pub use super::token_media::Entity as TokenMedia;
 pub use super::transfer::Entity as Transfer;
 pub use super::transfer_transport_endpoint::Entity as TransferTransportEndpoint;
 pub use super::transport_endpoint::Entity as TransportEndpoint;
+pub use super::tweaked_txo::Entity as TweakedTxo;
 pub use super::txo::Entity as Txo;
 pub use super::wallet_transaction::Entity as WalletTransaction;

@@ -1337,6 +1337,7 @@ pub trait WalletOffline: WalletBackup {
         quota: u32,
         // for a witness receive, the address to reuse (see check_reused_address)
         address: Option<String>,
+        rsp: bool,
     ) -> Result<ReceiveDataInternal, Error> {
         let encryption = encryption.unwrap_or(Encryption::Required);
 
@@ -1440,7 +1441,9 @@ pub trait WalletOffline: WalletBackup {
                 .script_pubkey();
                 let beneficiary = beneficiary_from_script_buf(script_pubkey.clone());
                 let recipient_type_full = RecipientTypeFull::Witness { vout: None };
-                (beneficiary, recipient_type_full, None, Some(script_pubkey))
+                // an RSP receive is never paid at its address, only at outputs derived from it
+                let script_pubkey = (!rsp).then_some(script_pubkey);
+                (beneficiary, recipient_type_full, None, script_pubkey)
             }
         };
 
@@ -1455,7 +1458,16 @@ pub trait WalletOffline: WalletBackup {
         let network: ChainNet = self.bitcoin_network().into();
 
         let beneficiary = XChainNet::with(network, beneficiary);
-        let recipient_id = beneficiary.to_string();
+        let recipient_id = if rsp {
+            let index = self
+                .bdk_wallet()
+                .derivation_index(KeychainKind::External)
+                .ok_or(InternalError::Unexpected)?;
+            let (key, _) = self.rsp_key(index)?;
+            crate::no_wallet::rsp::recipient_id(key, BitcoinNetwork::try_from(network)?)
+        } else {
+            beneficiary.to_string()
+        };
         debug!(self.logger(), "Recipient ID: {recipient_id}");
         // without online features any transport endpoint is refused, so an address can't be reused
         #[cfg(feature = "_online")]
@@ -1538,7 +1550,23 @@ pub trait WalletOffline: WalletBackup {
         invoice_builder = invoice_builder.set_encryption(encryption.into());
 
         let invoice = invoice_builder.finish();
-        let invoice_string = invoice.to_string();
+        let invoice_string = if rsp {
+            crate::no_wallet::rsp::encode(&InvoiceData {
+                recipient_id: recipient_id.clone(),
+                asset_schema: None,
+                asset_id: asset_id.clone(),
+                assignment: assignment.clone(),
+                assignment_name: None,
+                network: BitcoinNetwork::try_from(network)?,
+                expiration_timestamp: None,
+                transport_endpoints: transport_endpoints.clone(),
+                public_key: Some(hex::encode(recipient_vk.to_bytes())),
+                encryption,
+                unknown_query_params: HashMap::new(),
+            })?
+        } else {
+            invoice.to_string()
+        };
 
         // for a blind receive reserved on proxies, the invoice expiration plus the longest retention
         // grace among them, until which a transfer to the invoice can still be downloaded
@@ -2005,6 +2033,33 @@ pub trait WalletOffline: WalletBackup {
         }
     }
 
+    /// The internal key of the colored taproot address with the given index, the `B` of an RSP
+    /// receive, and its origin (`fingerprint/path`).
+    fn rsp_key(&self, index: u32) -> Result<(BdkXOnlyPublicKey, String), Error> {
+        let descriptor = self
+            .bdk_wallet()
+            .public_descriptor(KeychainKind::External)
+            .at_derivation_index(index)
+            .map_err(|_| InternalError::Unexpected)?;
+        let Descriptor::Tr(tr) = descriptor else {
+            return Err(Error::InvalidRecipientData {
+                details: s!("an RSP receive needs a taproot wallet"),
+            });
+        };
+        let key = tr.internal_key();
+        let path = key
+            .full_derivation_path()
+            .ok_or(InternalError::Unexpected)?;
+        let origin = format!("{}/{path}", key.master_fingerprint());
+        let key = key
+            .derive_public_key(&Secp256k1::verification_only())
+            .map_err(|_| InternalError::Unexpected)?
+            .inner
+            .x_only_public_key()
+            .0;
+        Ok((key, origin))
+    }
+
     fn get_asset_balance_impl(&self, txn: &DbTxn, asset_id: String) -> Result<Balance, Error> {
         txn.check_asset_exists(asset_id.clone())?;
         txn.get_asset_balance(asset_id, None, None, None, None, None)
@@ -2258,7 +2313,27 @@ pub trait WalletOffline: WalletBackup {
         self.sync_if_requested(txn, online, skip_sync, KeychainKind::External)?;
         self.sync_if_requested(txn, online, skip_sync, KeychainKind::Internal)?;
         let mut vanilla = self.get_btc_balance_for_keychain(KeychainKind::Internal)?;
-        let colored = self.get_btc_balance_for_keychain(KeychainKind::External)?;
+        let mut colored = self.get_btc_balance_for_keychain(KeychainKind::External)?;
+        // BDK can't see the colored outputs with a tweaked key: their TXOs are in the DB only
+        for tweaked in txn.iter_tweaked_txos()? {
+            let outpoint = Outpoint {
+                txid: tweaked.txid.clone(),
+                vout: tweaked.vout,
+            };
+            let Some(txo) = txn.get_txo(&outpoint)?.filter(|t| t.exists && !t.spent) else {
+                continue;
+            };
+            let sats: u64 = txo.btc_amount.parse().unwrap_or_default();
+            colored.future += sats;
+            colored.spendable += sats;
+            let confirmed = bdk_wallet::bitcoin::Txid::from_str(&tweaked.txid)
+                .ok()
+                .and_then(|txid| self.bdk_wallet().get_tx(txid))
+                .is_some_and(|tx| tx.chain_position.is_confirmed());
+            if confirmed {
+                colored.settled += sats;
+            }
+        }
 
         let reserved: HashSet<BdkOutPoint> = self
             .get_reserved_vanilla_outpoints(txn)?
@@ -3533,6 +3608,14 @@ pub trait WalletOffline: WalletBackup {
             fs::create_dir_all(&asset_transfer_dir)?;
             let consignment_path = self.get_send_consignment_path_impl(asset_transfer_dir);
             atomic_write_with(&consignment_path, |tmp| Ok(consignment.save_file(tmp)?))?;
+            pay_hook!("C4", {
+                "asset_id": asset_id,
+                "consignment_id": consignment.consignment_id().to_string(),
+                "path": consignment_path.display().to_string(),
+                "bundles": consignment.bundles.len(),
+                "witness_seals": transfer_info.beneficiaries_witness.iter().map(|s| format!("{s:?}")).collect::<Vec<_>>(),
+                "blinded_seals": transfer_info.beneficiaries_blinded.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
+            });
         }
         Ok(())
     }

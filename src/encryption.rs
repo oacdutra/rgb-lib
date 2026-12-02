@@ -41,6 +41,9 @@ const INFO_MEDIA_ID: &[u8] = b"rgb-proxy-server/enc/v1/media-id";
 /// HKDF `info` label for the witness seal blinding factor.
 #[cfg(feature = "_online")]
 const INFO_SEAL_BLINDING: &[u8] = b"rgb-proxy-server/enc/v1/seal-blinding";
+/// HKDF info of the RSP taproot tweak.
+#[cfg(feature = "_online")]
+const INFO_RSP_TWEAK: &[u8] = b"rgb-pay/rsp/tweak/v1";
 /// Domain separation prefix of the invoice ID.
 #[cfg(feature = "_online")]
 const INVOICE_ID_PREFIX: &str = "rgb-proxy-server/invoice/v1";
@@ -57,6 +60,8 @@ pub(crate) struct DerivedKeys {
     kmid: [u8; 32],
     /// Blinding factor of the recipient witness seal (see `v1.0-changes-spec.md` A.11).
     pub(crate) seal_blinding: u64,
+    /// Merkle root that tweaks the internal key of an RSP recipient into its output key.
+    pub(crate) rsp_tweak: [u8; 32],
 }
 
 /// Generate a random Ed25519 signing key.
@@ -131,11 +136,15 @@ pub(crate) fn derive_shared(
     let mut blinding = [0u8; 8];
     hk.expand(INFO_SEAL_BLINDING, &mut blinding)
         .expect("HKDF expand to 8 bytes");
+    let mut rsp_tweak = [0u8; 32];
+    hk.expand(INFO_RSP_TWEAK, &mut rsp_tweak)
+        .expect("HKDF expand to 32 bytes");
 
     Ok(DerivedKeys {
         sym_key,
         kmid,
         seal_blinding: u64::from_le_bytes(blinding),
+        rsp_tweak,
     })
 }
 
@@ -428,6 +437,21 @@ mod tests {
         assert_eq!(ka.sym_key, kb.sym_key);
         assert_eq!(ka.kmid, kb.kmid);
         assert_eq!(ka.seal_blinding, kb.seal_blinding);
+        assert_eq!(ka.rsp_tweak, kb.rsp_tweak);
+    }
+
+    #[test]
+    fn rsp_tweak_is_fixed_and_differs_per_key_pair() {
+        let (a, b) = (ed25519_from_seed(&[1; 32]), ed25519_from_seed(&[2; 32]));
+        let c = ed25519_from_seed(&[3; 32]);
+        let kab = derive_shared(&a, &b.verifying_key()).unwrap();
+        let kac = derive_shared(&a, &c.verifying_key()).unwrap();
+        assert_eq!(
+            kab.rsp_tweak,
+            derive_shared(&a, &b.verifying_key()).unwrap().rsp_tweak
+        );
+        assert_ne!(kab.rsp_tweak, kac.rsp_tweak);
+        assert_ne!(kab.rsp_tweak, kab.sym_key);
     }
 
     #[test]

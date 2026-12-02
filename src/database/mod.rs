@@ -4,12 +4,12 @@ pub(crate) mod rgb;
 
 use super::*;
 
-#[cfg(feature = "_online")]
-use crate::database::entities::reserved_txo;
 use crate::database::entities::{
     asset, asset_transfer, batch_transfer, coloring, media, pending_witness_script, prelude::*,
     transfer, transfer_transport_endpoint, transport_endpoint, txo, wallet_transaction,
 };
+#[cfg(feature = "_online")]
+use crate::database::entities::{reserved_txo, tweaked_txo};
 
 /// Max number of values bound in a single `IN (...)` clause, well below SQLite's variable limit.
 const SQL_IN_CHUNK_SIZE: usize = 500;
@@ -1106,6 +1106,25 @@ impl DbTxn {
 
     pub(crate) fn iter_reserved_txos(&self) -> Result<Vec<DbReservedTxo>, Error> {
         Ok(block_on(ReservedTxo::find().all(self.inner()))?)
+    }
+
+    /// Save a tweaked TXO, unless already saved (a retried receive records the same output).
+    #[cfg(feature = "_online")]
+    pub(crate) fn set_tweaked_txo(&self, tweaked_txo: DbTweakedTxoActMod) -> Result<(), Error> {
+        let on_conflict =
+            sea_query::OnConflict::columns([tweaked_txo::Column::Txid, tweaked_txo::Column::Vout])
+                .do_nothing()
+                .to_owned();
+        block_on(
+            TweakedTxo::insert(tweaked_txo)
+                .on_conflict(on_conflict)
+                .exec_without_returning(self.inner()),
+        )?;
+        Ok(())
+    }
+
+    pub(crate) fn iter_tweaked_txos(&self) -> Result<Vec<DbTweakedTxo>, Error> {
+        Ok(block_on(TweakedTxo::find().all(self.inner()))?)
     }
 
     pub(crate) fn iter_token_medias(&self) -> Result<Vec<DbTokenMedia>, Error> {

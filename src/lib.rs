@@ -183,6 +183,21 @@ macro_rules! assert_matches {
     }};
 }
 
+/// Prints one traced step of a transfer to stderr as `[hook] {json}`, for rgb-pay.
+#[cfg(feature = "pay-trace")]
+macro_rules! pay_hook {
+    ($step:literal, { $($body:tt)* }) => {{
+        let mut ev = serde_json::json!({ $($body)* });
+        ev["step"] = serde_json::json!($step);
+        eprintln!("[hook] {ev}");
+    }};
+}
+
+#[cfg(all(feature = "wallet", not(feature = "pay-trace")))]
+macro_rules! pay_hook {
+    ($($t:tt)*) => {};
+}
+
 #[cfg(feature = "_validation")]
 pub(crate) mod api;
 #[cfg(feature = "wallet")]
@@ -307,7 +322,7 @@ use bdk_wallet::{
     ChangeSet, KeychainKind, LocalOutput, SignOptions, Wallet as BdkWallet,
     bitcoin::{
         Address as BdkAddress, Amount as BdkAmount, BlockHash, Network as BdkNetwork, NetworkKind,
-        OutPoint as BdkOutPoint, TxOut,
+        OutPoint as BdkOutPoint, TxOut, XOnlyPublicKey as BdkXOnlyPublicKey,
         bip32::{ChildNumber, DerivationPath, Fingerprint, KeySource, Xpriv, Xpub},
         consensus::{Decodable, Encodable},
         hashes::{Hash as Sha256Hash, HashEngine, sha256},
@@ -570,9 +585,11 @@ use crate::wallet::utils::INDEXER_PARALLEL_REQUESTS;
 #[cfg(any(feature = "electrum", feature = "esplora"))]
 use crate::wallet::utils::INDEXER_STOP_GAP;
 #[cfg(feature = "_online")]
+use crate::wallet::utils::tweaked_psbt_input;
+#[cfg(feature = "_online")]
 use crate::wallet::utils::write_fascia;
 #[cfg(feature = "wallet")]
-use crate::wallet::utils::{check_psbt_parsable, strip_rgb_data};
+use crate::wallet::utils::{check_psbt_parsable, finalize_tweaked_inputs, strip_rgb_data};
 #[cfg(feature = "_online")]
 use crate::{
     api::{
@@ -592,6 +609,7 @@ use crate::{
     database::entities::{
         pending_witness_script::Model as DbPendingWitnessScript,
         reserved_txo::ActiveModel as DbReservedTxoActMod,
+        tweaked_txo::ActiveModel as DbTweakedTxoActMod,
         wallet_transaction::ActiveModel as DbWalletTransactionActMod,
     },
     encryption::{
@@ -649,6 +667,7 @@ use crate::{
             transport_endpoint::{
                 ActiveModel as DbTransportEndpointActMod, Model as DbTransportEndpoint,
             },
+            tweaked_txo::Model as DbTweakedTxo,
             txo::{ActiveModel as DbTxoActMod, Model as DbTxo},
             wallet_transaction::Model as DbWalletTransaction,
         },

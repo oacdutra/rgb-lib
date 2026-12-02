@@ -7,7 +7,9 @@
 //! an indexer) require an indexer validation feature (`bitcoind_validation`,
 //! `electrum_validation` or `esplora_validation`), which doesn't enable the `wallet` feature.
 
+pub(crate) mod bech32_tlv;
 pub(crate) mod inspection;
+pub(crate) mod rsp;
 #[cfg(feature = "_validation")]
 pub(crate) mod spv;
 pub(crate) mod validation;
@@ -227,8 +229,9 @@ pub struct RecipientInfo {
 impl RecipientInfo {
     /// Builds a new [`RecipientInfo`] from the provided string, checking that it is valid.
     pub fn new(recipient_id: String) -> Result<Self, Error> {
-        let xchainnet_beneficiary = XChainNet::<Beneficiary>::from_str(&recipient_id)
-            .map_err(|_| Error::InvalidRecipientID)?;
+        let xchainnet_beneficiary =
+            XChainNet::<Beneficiary>::from_str(rsp::beneficiary_id(&recipient_id))
+                .map_err(|_| Error::InvalidRecipientID)?;
         let recipient_type = match xchainnet_beneficiary.into_inner() {
             Beneficiary::WitnessVout(_, _) => RecipientType::Witness,
             Beneficiary::BlindedSeal(_) => RecipientType::Blind,
@@ -244,7 +247,8 @@ impl RecipientInfo {
 /// Extract the witness script if recipient is a Witness one
 pub fn script_buf_from_recipient_id(recipient_id: String) -> Result<Option<ScriptBuf>, Error> {
     let xchainnet_beneficiary =
-        XChainNet::<Beneficiary>::from_str(&recipient_id).map_err(|_| Error::InvalidRecipientID)?;
+        XChainNet::<Beneficiary>::from_str(rsp::beneficiary_id(&recipient_id))
+            .map_err(|_| Error::InvalidRecipientID)?;
     match xchainnet_beneficiary.into_inner() {
         Beneficiary::WitnessVout(pay_2_vout, _) => {
             let script_buf = pay_2_vout.to_script();
@@ -283,9 +287,16 @@ pub struct Invoice {
 }
 
 impl Invoice {
-    /// Parse the provided `invoice_string`.
+    /// Parse the provided `invoice_string`, an RGB invoice or an RSP address (`rsp1…`).
     /// Throws an error if the provided string is not a valid RGB invoice.
     pub fn new(invoice_string: String) -> Result<Self, Error> {
+        if rsp::is_rsp(&invoice_string) {
+            let invoice_data = rsp::decode(&invoice_string)?;
+            return Ok(Invoice {
+                invoice_string,
+                invoice_data,
+            });
+        }
         let decoded = RgbInvoice::from_str(&invoice_string).map_err(|e| Error::InvalidInvoice {
             details: e.to_string(),
         })?;
